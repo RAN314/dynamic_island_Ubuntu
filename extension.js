@@ -45,18 +45,6 @@ const {
 } = Me.imports.helpers;
 const Eyes = Me.imports.eyes;
 
-const {
-    PRAYER_METHODS,
-    PRAYER_LIST,
-    REMEMBRANCES,
-    guessLocationFromTz,
-    computePrayerTimes,
-    formatClock12,
-    formatCountdownHms,
-    toArabicDigits,
-    getNextPrayer,
-} = Me.imports.prayer;
-
 const PowerProxy = Gio.DBusProxy.makeProxyWrapper(loadInterfaceXML('org.freedesktop.UPower.Device'));
 
 // Notch geometry: fused to the screen's top edge, as tall as the panel when compact.
@@ -70,10 +58,6 @@ const HOVER_GROW = { w: 14, h: 4 };
 // Fixed GPU drawing canvas; exceeds largest expanded hub + spring overshoot.
 const CANVAS_W = 620;
 const CANVAS_H = 320;
-const FAITH_MS = 11000;
-const ADHAN_MS = 16000;
-const DHIKR_PACES = [5, 15, 30, 60, 0];
-const HEADSUP_OPTS = [10, 15, 5, 0];
 // Springs as [angular frequency, damping ratio]: a small bounce opening, none closing.
 const SPRING_GROW = [2 * Math.PI / 0.42, 0.8];
 const SPRING_SHRINK = [2 * Math.PI / 0.45, 1];
@@ -106,9 +90,8 @@ const RED = '#ff453a';
 const BLUE = '#0a84ff';
 const AMBER = '#ff9f0a';
 const TIMER_RGB = [1, 0.62, 0.04];
-const PRAYER_RGB = [0.19, 0.82, 0.35];
-const GOLD_RGB = [0.96, 0.77, 0.32];
-// Countdown outline (focus, next prayer, adhan / verse capsule), concentric with the capsule's sides and bottom.
+const GREEN_RGB = [0.19, 0.82, 0.35];
+// Countdown outline (focus), concentric with the capsule's sides and bottom.
 const EDGE_WIDTH = 5;
 const EDGE_INSET = 7;
 const LAYER_MARGIN = 48; // three blur sigmas: the backdrop edge must not darken the glass
@@ -379,40 +362,6 @@ const TAB_ART = {
             cr.fill();
         }
     },
-    // The sun where it is now between sunrise and Maghrib, or a crescent after dark.
-    prayer(cr, island) {
-        const now = island._ensurePrayerTimes();
-        const { sunrise, maghrib } = island._prayerTimes;
-        const f = (now.get_hour() * 60 + now.get_minute() - sunrise) / (maghrib - sunrise);
-        const at = u => [3.5 + 15 * u, 17 - 12 * Math.sin(Math.PI * u)];
-        if (f > 0 && f < 1) {
-            cr.setSourceRGBA(1, 1, 1, 0.32);
-            cr.setLineWidth(1.3);
-            for (let i = 0; i <= 16; i++)
-                cr.lineTo(...at(i / 16));
-            cr.stroke();
-            cr.save();
-            cr.rectangle(0, 0, 22, 17);
-            cr.clip();
-            cr.setSourceRGBA(1, 0.8, 0.25, 1);
-            cr.arc(...at(f), 4, 0, 2 * Math.PI);
-            cr.fill();
-            cr.restore();
-        } else {
-            cr.setSourceRGBA(1, 0.9, 0.62, 1);
-            cr.arc(10.5, 8.5, 6, 0, 2 * Math.PI);
-            cr.fill();
-            cr.setOperator(Cairo.Operator.CLEAR);
-            cr.arc(13.2, 6.8, 5.2, 0, 2 * Math.PI);
-            cr.fill();
-            cr.setOperator(Cairo.Operator.OVER);
-        }
-        cr.setSourceRGBA(1, 1, 1, 1);
-        cr.setLineWidth(1.8);
-        cr.moveTo(2, 18.5);
-        cr.lineTo(20, 18.5);
-        cr.stroke();
-    },
     // A kitchen timer: the wedge is the minutes left out of an hour.
     focus(cr, island) {
         cr.setSourceRGBA(1, 1, 1, 1);
@@ -600,17 +549,6 @@ class Island extends St.Widget {
         this._player = null;
         this._notification = null;
         this._smart = null;
-        this._faith = null;
-        this._faithStartedAt = 0;
-        this._faithRemMs = 0;
-        this._faithTotalMs = FAITH_MS;
-        this._remIndex = Math.floor(Math.random() * REMEMBRANCES.length);
-        this._prayerDateKey = null;
-        this._prayerTimes = null;
-        this._firedPrayerAlerts = new Set();
-        this._prayerAlertInterval = 0;
-        this._prayerTickInterval = 0;
-        this._dhikrInterval = 0;
         this._event = false;
         this._device = null;
         this._btDevices = new Map();
@@ -686,7 +624,6 @@ class Island extends St.Widget {
             idle: this._buildIdle(),
             media: this._buildMedia(),
             hub: this._buildHub(),
-            faith: this._buildFaith(),
             smart: this._buildSmart(),
             notif: this._buildNotif(),
             device: this._buildDevice(),
@@ -752,42 +689,16 @@ class Island extends St.Widget {
         this._watchDownloads();
         this._rebuildAppsGrid();
         this._syncWellness();
-        this._initPrayer();
     }
 
     // ---- config ----------------------------------------------------------
 
-    _detectTimezoneName() {
-        try {
-            const [ok, bytes] = GLib.file_get_contents('/etc/timezone');
-            if (ok) {
-                const tz = imports.byteArray.toString(bytes).trim();
-                if (tz)
-                    return tz;
-            }
-        } catch (_e) {}
-        try {
-            const link = GLib.file_read_link('/etc/localtime');
-            const m = link.match(/zoneinfo\/(.+)$/);
-            if (m)
-                return m[1];
-        } catch (_e) {}
-        return 'Africa/Cairo';
-    }
-
     _loadConfig() {
-        const loc = guessLocationFromTz(this._detectTimezoneName());
         const defaults = {
             theme: 'midnight',
             eyeMood: 'auto',
             wellness: false,
             focusMin: 25,
-            dhikrEveryMin: 15,
-            adhanHeadsUpMin: 10,
-            prayerCity: loc.city,
-            prayerLat: loc.lat,
-            prayerLng: loc.lng,
-            prayerMethod: loc.method,
         };
         try {
             const [ok, bytes] = GLib.file_get_contents(CONFIG_FILE);
@@ -803,12 +714,6 @@ class Island extends St.Widget {
                         wellness: typeof parsed.wellness === 'boolean' ? parsed.wellness : defaults.wellness,
                         focusMin: Number.isInteger(parsed.focusMin) && parsed.focusMin >= 1 && parsed.focusMin <= RULER_MAX
                             ? parsed.focusMin : defaults.focusMin,
-                        dhikrEveryMin: DHIKR_PACES.includes(parsed.dhikrEveryMin) ? parsed.dhikrEveryMin : defaults.dhikrEveryMin,
-                        adhanHeadsUpMin: HEADSUP_OPTS.includes(parsed.adhanHeadsUpMin) ? parsed.adhanHeadsUpMin : defaults.adhanHeadsUpMin,
-                        prayerCity: typeof parsed.prayerCity === 'string' && parsed.prayerCity ? parsed.prayerCity : defaults.prayerCity,
-                        prayerLat: typeof parsed.prayerLat === 'number' && Number.isFinite(parsed.prayerLat) ? parsed.prayerLat : defaults.prayerLat,
-                        prayerLng: typeof parsed.prayerLng === 'number' && Number.isFinite(parsed.prayerLng) ? parsed.prayerLng : defaults.prayerLng,
-                        prayerMethod: PRAYER_METHODS[parsed.prayerMethod] ? parsed.prayerMethod : defaults.prayerMethod,
                     };
                 }
             }
@@ -912,16 +817,11 @@ class Island extends St.Widget {
         this._glanceIcon = new St.Icon({ style_class: 'di-glance-icon', y_align: Clutter.ActorAlign.CENTER });
         // Notification pictures (contact avatars) show as a round avatar, not a squashed icon.
         this._glanceAvatar = new St.Bin({ style_class: 'di-glance-avatar', y_align: Clutter.ActorAlign.CENTER, visible: false });
-        this._glanceRing = new St.DrawingArea({
-            style_class: 'di-timer-ring', y_align: Clutter.ActorAlign.CENTER, visible: false,
-        });
-        this._glanceRing.connect('repaint', area => drawRing(area, this._glance?.frac ?? 0, PRAYER_RGB, 2.5));
         this._glanceText = label('di-glance-text');
         this._glanceText.clutter_text.ellipsize = Pango.EllipsizeMode.END;
         this._glanceBox = this._box('di-glance');
         this._glanceBox.add_child(this._glanceAvatar);
         this._glanceBox.add_child(this._glanceIcon);
-        this._glanceBox.add_child(this._glanceRing);
         this._glanceBox.add_child(this._glanceText);
         this._glanceBox.visible = false;
 
@@ -1040,7 +940,7 @@ class Island extends St.Widget {
         this._tabOrder = [];
         this._tabButtons = {};
         const tabDefs = [
-            ['music', 'Music'], ['apps', 'Apps'], ['shelf', 'Shelf'], ['prayer', 'Prayer'],
+            ['music', 'Music'], ['apps', 'Apps'], ['shelf', 'Shelf'],
             ['focus', 'Focus'], ['claude', 'Claude'], ['notifs', 'Alerts'], ['system', 'System'],
         ];
         for (const [id, title] of tabDefs) {
@@ -1103,7 +1003,6 @@ class Island extends St.Widget {
             music: this._buildTabMusic(),
             apps: this._buildTabApps(),
             shelf: this._buildTabShelf(),
-            prayer: this._buildTabPrayer(),
             focus: this._buildTabFocus(),
             claude: this._buildTabClaude(),
             notifs: this._buildTabNotifs(),
@@ -1375,141 +1274,6 @@ class Island extends St.Widget {
         this._renderClipList();
         this._renderDownloadList();
         return root;
-    }
-
-    _buildTabPrayer() {
-        const root = this._box('di-tab-prayer');
-        root.x_align = Clutter.ActorAlign.FILL;
-
-        // Left: 6-row prayer timetable + city/method caption
-        const left = this._box('di-prayer-list-col', true);
-        left.x_expand = true;
-        left.x_align = Clutter.ActorAlign.FILL;
-
-        this._prayerRows = {};
-        for (const p of PRAYER_LIST) {
-            const row = this._box('di-prayer-row');
-            row.x_align = Clutter.ActorAlign.FILL;
-            const timeLbl = label('di-prayer-time', '--:--');
-            timeLbl.x_expand = true;
-            timeLbl.x_align = Clutter.ActorAlign.START;
-            const nameLbl = label('di-prayer-name', p.nameAr);
-            nameLbl.x_align = Clutter.ActorAlign.END;
-            row.add_child(timeLbl);
-            row.add_child(nameLbl);
-            left.add_child(row);
-            this._prayerRows[p.key] = { row, timeLbl, nameLbl };
-        }
-
-        const methodInfo = PRAYER_METHODS[this._config.prayerMethod] || PRAYER_METHODS.egypt;
-        this._prayerFooter = label('di-prayer-footer di-dim', `${this._config.prayerCity} · ${methodInfo.name}`);
-        this._prayerFooter.x_align = Clutter.ActorAlign.END;
-        this._prayerFooter.clutter_text.ellipsize = Pango.EllipsizeMode.END;
-        left.add_child(this._prayerFooter);
-
-        // Right: Next Prayer hero card (emerald glass panel) + reminder pace controls
-        const card = this._box('di-prayer-card', true);
-        card.x_align = Clutter.ActorAlign.FILL;
-        card.y_align = Clutter.ActorAlign.FILL;
-
-        const nextTag = label('di-prayer-next-tag', 'الصلاة القادمة');
-        nextTag.x_align = Clutter.ActorAlign.END;
-        this._prayerNextName = label('di-prayer-next-name', 'الظهر');
-        this._prayerNextName.x_align = Clutter.ActorAlign.END;
-        this._prayerCountdown = new RollingLabel('di-prayer-countdown');
-        this._prayerCountdown.x_align = Clutter.ActorAlign.END;
-        this._prayerNextAt = label('di-prayer-next-at di-dim', 'اليوم --:--');
-        this._prayerNextAt.x_align = Clutter.ActorAlign.END;
-
-        const ctrlRow = this._box('di-prayer-ctrls');
-        ctrlRow.x_align = Clutter.ActorAlign.END;
-
-        this._dhikrPaceBtn = pressable({
-            style_class: 'di-prayer-pill-btn',
-            child: label('di-prayer-pill-text', ''),
-            can_focus: true,
-        });
-        this._dhikrPaceBtn.connect('clicked', () => this._cycleDhikrPace());
-
-        this._headsUpBtn = pressable({
-            style_class: 'di-prayer-pill-btn',
-            child: label('di-prayer-pill-text', ''),
-            can_focus: true,
-        });
-        this._headsUpBtn.connect('clicked', () => this._cycleHeadsUp());
-
-        const previewBtn = pressable({
-            style_class: 'di-prayer-gold-btn',
-            child: label('di-prayer-gold-text', 'آية / ذكر'),
-            can_focus: true,
-        });
-        previewBtn.connect('clicked', () => {
-            this._collapseHub();
-            this._showNextRemembrance();
-        });
-
-        ctrlRow.add_child(this._headsUpBtn);
-        ctrlRow.add_child(this._dhikrPaceBtn);
-        ctrlRow.add_child(previewBtn);
-
-        card.add_child(nextTag);
-        card.add_child(this._prayerNextName);
-        card.add_child(this._prayerCountdown);
-        card.add_child(this._prayerNextAt);
-        card.add_child(ctrlRow);
-
-        root.add_child(left);
-        root.add_child(card);
-        return root;
-    }
-
-    // Floating KFGQPC Hafs verse / Dhikr / Du'a / Adhan capsule (pauses countdown while hovered).
-    _buildFaith() {
-        const v = this._box('di-faith', true);
-
-        const top = this._box('di-faith-top');
-        top.x_align = Clutter.ActorAlign.FILL;
-
-        const leftBtns = this._box('di-faith-left-btns');
-        const closeBtn = pressable({
-            style_class: 'di-icon-btn', child: icon('window-close-symbolic', 'di-mini-icon'), can_focus: true,
-        });
-        closeBtn.connect('clicked', () => this._dismissFaith());
-
-        this._faithNextBtn = pressable({
-            style_class: 'di-icon-btn', child: icon('view-refresh-symbolic', 'di-mini-icon'), can_focus: true,
-        });
-        this._faithNextBtn.connect('clicked', () => this._showNextRemembrance());
-        leftBtns.add_child(closeBtn);
-        leftBtns.add_child(this._faithNextBtn);
-
-        const spacer = new St.Widget({ x_expand: true });
-
-        this._faithBadge = this._box('di-faith-badge');
-        this._faithBadgeText = label('di-faith-badge-text', 'آية');
-        this._faithBadge.add_child(this._faithBadgeText);
-
-        top.add_child(leftBtns);
-        top.add_child(spacer);
-        top.add_child(this._faithBadge);
-
-        this._faithText = new St.Label({
-            style_class: 'di-faith-text',
-            x_expand: true,
-            x_align: Clutter.ActorAlign.CENTER,
-        });
-        this._faithText.clutter_text.line_wrap = true;
-        this._faithText.clutter_text.line_wrap_mode = Pango.WrapMode.WORD_CHAR;
-        this._faithText.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
-        this._faithText.clutter_text.set_line_alignment(Pango.Alignment.CENTER);
-
-        this._faithRef = label('di-faith-ref di-dim', '');
-        this._faithRef.x_align = Clutter.ActorAlign.CENTER;
-
-        v.add_child(top);
-        v.add_child(this._faithText);
-        v.add_child(this._faithRef);
-        return v;
     }
 
     _buildTabFocus() {
@@ -2068,7 +1832,6 @@ class Island extends St.Widget {
         }
         this._queueTabIndicatorSync(animate);
         this._syncSystemPoll();
-        this._syncPrayerTick();
         this._syncEdge();
         this._syncBars();
         this._syncProgressPoll();
@@ -2082,8 +1845,6 @@ class Island extends St.Widget {
             this._setUnread('shelf', false);
             this._refreshDownloads();
         }
-        if (id === 'prayer' && this._view !== 'hub') // in the hub _syncPrayerTick has just done it
-            this._updatePrayerUi();
         if (id === 'claude') {
             this._renderClaude();
             this._pollClaudeUsage(30);
@@ -2184,8 +1945,6 @@ class Island extends St.Widget {
         let next = 'idle';
         if (this._notification)
             next = 'notif';
-        else if (this._faith)
-            next = 'faith';
         else if (this._smart)
             next = 'smart';
         else if (this._device)
@@ -2202,7 +1961,6 @@ class Island extends St.Widget {
         this._show(next, force);
         this._syncProgressPoll();
         this._syncSystemPoll();
-        this._syncPrayerTick();
         this._syncEdge();
         this._syncEyesPoll();
         this._syncGlance();
@@ -2412,8 +2170,6 @@ class Island extends St.Widget {
             this._resize();
         if (this._notification)
             this._timer('notif', this._pad.hover ? null : 2000, () => this._dismiss());
-        if (this._faith)
-            this._setFaithPaused(this._pad.hover);
         if (this._smart)
             this._timer('smart', this._pad.hover ? null : 1800, () => this._dismissSmart());
 
@@ -2442,11 +2198,6 @@ class Island extends St.Widget {
                 this._notification.activate();
             this._dismiss();
             return Clutter.EVENT_STOP;
-        }
-        if (this._view === 'faith') {
-            if (button === 3)
-                this._dismissFaith();
-            return Clutter.EVENT_PROPAGATE;
         }
         if (this._view === 'smart') {
             if (button === 1 && this._smart?.onAction) {
@@ -2643,241 +2394,6 @@ class Island extends St.Widget {
     _dismissSmart() {
         this._timer('smart', null);
         this._smart = null;
-        this._refresh();
-    }
-
-    // ---- prayer times, adhan heads-up, dhikr / du'a / Qur'an verses ------
-
-    _initPrayer() {
-        this._ensurePrayerTimes();
-        this._syncPrayerButtons();
-        this._updatePrayerUi();
-        this._syncDhikrTimer();
-        // Check prayer heads-up & adhan transitions every 15s (zero cost, pure local math).
-        this._prayerAlertInterval = GLib.timeout_add_seconds(GLib.PRIORITY_LOW, 15, () => {
-            this._checkPrayerAlerts();
-            return GLib.SOURCE_CONTINUE;
-        });
-    }
-
-    _ensurePrayerTimes() {
-        const now = GLib.DateTime.new_now_local();
-        const key = now.format('%Y-%m-%d');
-        if (key === this._prayerDateKey && this._prayerTimes)
-            return now;
-        this._prayerDateKey = key;
-        const tzHours = now.get_utc_offset() / 3600e6;
-        this._prayerTimes = computePrayerTimes(
-            now.get_year(), now.get_month(), now.get_day_of_month(),
-            this._config.prayerLat, this._config.prayerLng, tzHours, this._config.prayerMethod);
-        // Prune previous day's alert keys.
-        for (const k of [...this._firedPrayerAlerts]) {
-            if (!k.startsWith(key))
-                this._firedPrayerAlerts.delete(k);
-        }
-        return now;
-    }
-
-    _syncPrayerTick() {
-        const run = this.visible && this._view === 'hub' && this._activeTab === 'prayer';
-        if (run && !this._prayerTickInterval) {
-            this._updatePrayerUi();
-            this._prayerTickInterval = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 1, () => {
-                this._updatePrayerUi();
-                return GLib.SOURCE_CONTINUE;
-            });
-        } else if (!run && this._prayerTickInterval) {
-            GLib.source_remove(this._prayerTickInterval);
-            this._prayerTickInterval = 0;
-        }
-    }
-
-    _updatePrayerUi() {
-        if (!this._prayerRows)
-            return;
-        const now = this._ensurePrayerTimes();
-        const nowSec = now.get_hour() * 3600 + now.get_minute() * 60 + now.get_second();
-        const next = getNextPrayer(nowSec, this._prayerTimes);
-
-        for (const p of PRAYER_LIST) {
-            const r = this._prayerRows[p.key];
-            r.timeLbl.text = formatClock12(this._prayerTimes[p.key]);
-            if (p.key === next.key)
-                r.row.add_style_class_name('di-prayer-row-next');
-            else
-                r.row.remove_style_class_name('di-prayer-row-next');
-        }
-        this._prayerFrac = next.remainingSec / next.totalSec;
-        this._paintTab('prayer');
-        this._edge.queue_repaint();
-        this._prayerNextName.text = next.nameAr;
-        this._prayerCountdown.text = formatCountdownHms(next.remainingSec);
-        this._prayerNextAt.text = `${next.tomorrow ? 'غداً' : 'اليوم'} ${formatClock12(next.timeMin)}`;
-    }
-
-    _syncPrayerButtons() {
-        if (this._dhikrPaceBtn) {
-            const m = this._config.dhikrEveryMin;
-            this._dhikrPaceBtn.child.text = m > 0 ? `ذكر ${m}m` : 'ذكر Off';
-            if (m > 0) this._dhikrPaceBtn.add_style_class_name('di-prayer-pill-on');
-            else this._dhikrPaceBtn.remove_style_class_name('di-prayer-pill-on');
-        }
-        if (this._headsUpBtn) {
-            const h = this._config.adhanHeadsUpMin;
-            this._headsUpBtn.child.text = h > 0 ? `تنبيه ${h}m` : 'تنبيه Off';
-            if (h > 0) this._headsUpBtn.add_style_class_name('di-prayer-pill-on');
-            else this._headsUpBtn.remove_style_class_name('di-prayer-pill-on');
-        }
-    }
-
-    _cycleDhikrPace() {
-        const i = DHIKR_PACES.indexOf(this._config.dhikrEveryMin);
-        this._config.dhikrEveryMin = DHIKR_PACES[(i + 1) % DHIKR_PACES.length];
-        this._saveConfig();
-        this._syncPrayerButtons();
-        this._syncDhikrTimer();
-    }
-
-    _cycleHeadsUp() {
-        const i = HEADSUP_OPTS.indexOf(this._config.adhanHeadsUpMin);
-        this._config.adhanHeadsUpMin = HEADSUP_OPTS[(i + 1) % HEADSUP_OPTS.length];
-        this._saveConfig();
-        this._syncPrayerButtons();
-    }
-
-    _syncDhikrTimer() {
-        if (this._dhikrInterval) {
-            GLib.source_remove(this._dhikrInterval);
-            this._dhikrInterval = 0;
-        }
-        const mins = this._config.dhikrEveryMin;
-        if (!mins || mins <= 0)
-            return;
-        this._dhikrInterval = GLib.timeout_add_seconds(GLib.PRIORITY_LOW, mins * 60, () => {
-            if (!Main.layoutManager.primaryMonitor?.inFullscreen &&
-                !this._hubOpen && !this._pinned && !this._notification && !this._faith)
-                this._showNextRemembrance();
-            return GLib.SOURCE_CONTINUE;
-        });
-    }
-
-    _checkPrayerAlerts() {
-        const now = this._ensurePrayerTimes();
-        const nowMin = now.get_hour() * 60 + now.get_minute();
-        const headsUp = this._config.adhanHeadsUpMin || 0;
-
-        for (const p of PRAYER_LIST) {
-            if (!p.isPrayer)
-                continue;
-            const t = this._prayerTimes[p.key];
-            const diff = t - nowMin;
-            if (headsUp > 0 && diff === headsUp) {
-                const key = `${this._prayerDateKey}:${p.key}:headsup`;
-                if (!this._firedPrayerAlerts.has(key)) {
-                    this._firedPrayerAlerts.add(key);
-                    this.showFaith({
-                        kind: 'headsup',
-                        badge: 'قرب الأذان',
-                        text: `اقترب موعد أذان ${p.nameAr}`,
-                        ref: `متبقي ${toArabicDigits(headsUp)} دقائق · ${formatClock12(t)}`,
-                        durationMs: ADHAN_MS,
-                        showNextBtn: false,
-                    });
-                    return;
-                }
-            }
-            if (diff === 0) {
-                const key = `${this._prayerDateKey}:${p.key}:adhan`;
-                if (!this._firedPrayerAlerts.has(key)) {
-                    this._firedPrayerAlerts.add(key);
-                    this.showFaith({
-                        kind: 'adhan',
-                        badge: 'أذان',
-                        text: `حان الآن موعد أذان ${p.nameAr}`,
-                        ref: `حيَّ على الصلاة · ${formatClock12(t)}`,
-                        durationMs: ADHAN_MS,
-                        showNextBtn: false,
-                    });
-                    return;
-                }
-            }
-        }
-    }
-
-    _showNextRemembrance() {
-        const item = REMEMBRANCES[this._remIndex % REMEMBRANCES.length];
-        this._remIndex = (this._remIndex + 1) % REMEMBRANCES.length;
-        const body = item.kind === 'ayah' ? `﴿ ${item.text} ﴾` : item.text;
-        this.showFaith({
-            kind: item.kind,
-            badge: item.badge,
-            text: body,
-            ref: item.ref,
-            durationMs: FAITH_MS,
-            showNextBtn: true,
-        });
-    }
-
-    showFaith({ kind, badge, text, ref, durationMs = FAITH_MS, showNextBtn = true }) {
-        this._faith = { kind };
-        this._faithTotalMs = durationMs;
-        this._faithRemMs = durationMs;
-        this._faithBadgeText.text = badge;
-        this._faithNextBtn.visible = showNextBtn;
-
-        const isAyah = kind === 'ayah';
-        const isAdhan = kind === 'adhan' || kind === 'headsup';
-        const isDhikr = kind === 'dhikr';
-
-        for (const cls of ['di-faith-badge-gold', 'di-faith-badge-emerald'])
-            this._faithBadge.remove_style_class_name(cls);
-        this._faithBadge.add_style_class_name(isDhikr || kind === 'adhan' ? 'di-faith-badge-emerald' : 'di-faith-badge-gold');
-
-        if (isAyah)
-            this._faithText.add_style_class_name('di-faith-ayah');
-        else
-            this._faithText.remove_style_class_name('di-faith-ayah');
-
-        this._faithRgb = isDhikr || kind === 'adhan' ? PRAYER_RGB : GOLD_RGB;
-        this._faithText.text = text;
-        this._faithRef.text = ref || '';
-        this._faithRef.visible = !!ref;
-
-        this._refresh(true);
-        this._setFaithPaused(this._pad.hover);
-    }
-
-    _setFaithPaused(paused) {
-        if (!this._faith)
-            return;
-        if (paused) {
-            if (this._faithStartedAt) {
-                const elapsedMs = (GLib.get_monotonic_time() - this._faithStartedAt) / 1000;
-                this._faithRemMs = Math.max(400, this._faithRemMs - elapsedMs);
-                this._faithStartedAt = 0;
-            }
-            this._timer('faith', null);
-            this._faithTimeline?.stop();
-        } else {
-            this._faithStartedAt = GLib.get_monotonic_time();
-            const ms = Math.max(400, Math.round(this._faithRemMs));
-            if (St.Settings.get().enable_animations) {
-                if (!this._faithTimeline) {
-                    this._faithTimeline = new Clutter.Timeline({ actor: this, duration: 1000, repeat_count: -1 });
-                    this._faithTimeline.connect('new-frame', () => this._edge.queue_repaint());
-                }
-                this._faithTimeline.start();
-            }
-            this._timer('faith', ms, () => this._dismissFaith());
-        }
-        this._edge.queue_repaint();
-    }
-
-    _dismissFaith() {
-        this._timer('faith', null);
-        this._faithStartedAt = 0;
-        this._faith = null;
-        this._faithTimeline?.stop();
         this._refresh();
     }
 
@@ -3185,19 +2701,12 @@ class Island extends St.Widget {
     _edgeState() {
         if (this._light?.view === this._view)
             return { rgb: this._light.rgb, kind: 'light' };
-        if (this._view === 'faith') {
-            const elapsedMs = this._faithStartedAt
-                ? (GLib.get_monotonic_time() - this._faithStartedAt) / 1000 : 0;
-            return { frac: (this._faithRemMs - elapsedMs) / this._faithTotalMs, rgb: this._faithRgb, alpha: 1, kind: 'faith' };
-        }
         if (this._view === 'hub' && this._activeTab === 'focus' && this._focusRemSec < this._focusTotalSec) {
             return {
                 frac: this._focusRemSec / this._focusTotalSec, rgb: TIMER_RGB,
                 alpha: this._focusRunning ? 1 : 0.45, kind: 'focus',
             };
         }
-        if (this._view === 'hub' && this._activeTab === 'prayer')
-            return { frac: this._prayerFrac, rgb: PRAYER_RGB, alpha: 1, kind: 'prayer' };
         return null;
     }
 
@@ -3820,18 +3329,6 @@ class Island extends St.Widget {
             });
         }
 
-        if (this._prayerTimes || this._config.prayerLat !== undefined) {
-            try {
-                const now = this._ensurePrayerTimes();
-                const next = getNextPrayer(now.get_hour() * 3600 + now.get_minute() * 60 + now.get_second(),
-                    this._prayerTimes);
-                items.push({
-                    tab: 'prayer', frac: next.remainingSec / next.totalSec,
-                    text: `${next.nameEn} in ${formatSpan(next.remainingSec)}`,
-                });
-            } catch (_e) {}
-        }
-
         const read = path => {
             try {
                 const [ok, bytes] = GLib.file_get_contents(path);
@@ -3875,10 +3372,6 @@ class Island extends St.Widget {
             if (item) {
                 const pic = item.picture;
                 this._glanceAvatar.visible = !!pic;
-                const ring = item.frac !== undefined;
-                this._glanceRing.visible = ring;
-                if (ring)
-                    sweepIn(this._glanceRing);
                 this._glanceIcon.visible = !pic && !!item.gicon;
                 if (pic)
                     this._glanceAvatar.set_style(pictureStyle(pic));
@@ -4197,7 +3690,7 @@ class Island extends St.Widget {
         dropIn(this._eventTitle, 100);
         dropIn(this._eventDetail, 150);
         if (color)
-            this._sweepLight(color === RED ? RED_RGB : PRAYER_RGB);
+            this._sweepLight(color === RED ? RED_RGB : GREEN_RGB);
     }
 
     _watchPower() {
@@ -4922,7 +4415,6 @@ class Island extends St.Widget {
         this._activeBars = null;
         this._morph?.stop();
         this._rulerAnim?.stop();
-        this._faithTimeline?.stop();
         this._eyeClock.stop();
         if (this._flyLater)
             Meta.later_remove(this._flyLater);
@@ -4933,7 +4425,7 @@ class Island extends St.Widget {
         this._cancellable.cancel();
         for (const id of Object.values(this._timers))
             if (id) GLib.source_remove(id);
-        for (const key of ['_warmId', '_progressId', '_focusInterval', '_wellnessInterval', '_eyeInterval', '_sysInterval', '_claudeInterval', '_prayerAlertInterval', '_prayerTickInterval', '_dhikrInterval']) {
+        for (const key of ['_warmId', '_progressId', '_focusInterval', '_wellnessInterval', '_eyeInterval', '_sysInterval', '_claudeInterval']) {
             if (this[key]) {
                 GLib.source_remove(this[key]);
                 this[key] = 0;

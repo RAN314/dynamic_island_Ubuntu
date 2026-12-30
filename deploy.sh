@@ -4,10 +4,8 @@ set -euo pipefail
 UUID="dynamic-island@desktop"
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 EXT_DIR="${HOME}/.local/share/gnome-shell/extensions/${UUID}"
-FILES=(extension.js eyes.js helpers.js prayer.js claude_usage.py icons/claude-symbolic.svg icons/devices/CREDITS.txt icons/devices/earbuds.svg icons/devices/gamepad.png icons/devices/headphones.png icons/devices/keyboard.png icons/devices/mouse.png icons/devices/phone.png icons/devices/speaker.png icons/devices/watch.png stylesheet.css metadata.json)
+FILES=(extension.js eyes.js helpers.js claude_usage.py icons/claude-symbolic.svg icons/devices/CREDITS.txt icons/devices/earbuds.svg icons/devices/gamepad.png icons/devices/headphones.png icons/devices/keyboard.png icons/devices/mouse.png icons/devices/phone.png icons/devices/speaker.png icons/devices/watch.png stylesheet.css metadata.json)
 for d in ui sites; do for f in "${SRC_DIR}/icons/$d"/*; do FILES+=("icons/$d/${f##*/}"); done; done
-FONT_FILE="${SRC_DIR}/fonts/KFGQPC-Hafs-V30.ttf"
-FONT_DIR="${HOME}/.local/share/fonts"
 
 usage() {
     cat <<EOF
@@ -26,17 +24,6 @@ validate() {
         node --check "${SRC_DIR}/prayer.js"
         node --check "${SRC_DIR}/extension.js"
         node "${SRC_DIR}/test_helpers.js"
-    fi
-}
-
-install_font() {
-    if [[ -f "${FONT_FILE}" ]]; then
-        mkdir -p "${FONT_DIR}"
-        if [[ ! -f "${FONT_DIR}/KFGQPC-Hafs-V30.ttf" ]] || ! cmp -s "${FONT_FILE}" "${FONT_DIR}/KFGQPC-Hafs-V30.ttf"; then
-            cp "${FONT_FILE}" "${FONT_DIR}/KFGQPC-Hafs-V30.ttf"
-            command -v fc-cache >/dev/null 2>&1 && fc-cache -f "${FONT_DIR}" >/dev/null 2>&1 || true
-            echo "Installed KFGQPC Hafs Uthmanic font."
-        fi
     fi
 }
 
@@ -85,18 +72,17 @@ case "${MODE}" in
         OUT="${SRC_DIR}/${UUID}.shell-extension.zip"
         rm -f "${OUT}"
         if command -v zip >/dev/null 2>&1; then
-            (cd "${SRC_DIR}" && zip -q "${OUT}" "${FILES[@]}" fonts/KFGQPC-Hafs-V30.ttf fonts/KFGQPC-LICENSE.txt)
+            (cd "${SRC_DIR}" && zip -q "${OUT}" "${FILES[@]}")
         else
             (cd "${SRC_DIR}" && python3 -c 'import sys, zipfile
 with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
-    for f in sys.argv[2:]: z.write(f)' "${OUT}" "${FILES[@]}" fonts/KFGQPC-Hafs-V30.ttf fonts/KFGQPC-LICENSE.txt)
+    for f in sys.argv[2:]: z.write(f)' "${OUT}" "${FILES[@]}")
         fi
         echo "Built package: ${OUT}"
         exit 0
         ;;
     --copy)
         validate
-        install_font
         mkdir -p "$(dirname "${EXT_DIR}")"
         rm -rf "${EXT_DIR}"
         mkdir -p "${EXT_DIR}"
@@ -108,7 +94,6 @@ with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
         ;;
     --link)
         validate
-        install_font
         mkdir -p "$(dirname "${EXT_DIR}")"
         if [[ -L "${EXT_DIR}" ]]; then
             ln -sfn "${SRC_DIR}" "${EXT_DIR}"
