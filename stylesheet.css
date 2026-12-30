@@ -1,6 +1,5 @@
 /* Top bar: wallpaper shows through, soft scrim keeps side items legible. */
 #panel.di-panel {
-  height: 36px;
   background-color: transparent;
   background-gradient-direction: vertical;
   background-gradient-start: rgba(0, 0, 0, 0.45);
@@ -27,13 +26,13 @@
 
 /* ---- compact views ---- */
 .di-idle {
-  height: 36px;
+  height: 27px;
   padding: 0 16px;
   spacing: 10px;
 }
 
 /* Label boxes reserve descender room below the baseline, so centred text inks ~1px high
-   in the 36px compact pill; nudge every compact label down to optical centre. */
+   in the 27px compact pill; nudge every compact label down to optical centre. */
 .di-idle StLabel,
 .di-media StLabel,
 .di-event StLabel,
@@ -69,7 +68,7 @@
 }
 
 .di-media {
-  height: 36px;
+  height: 27px;
   padding: 0 16px 0 12px;
   spacing: 9px;
 }
@@ -503,7 +502,7 @@
 }
 
 /* ---- OSD ---- */
-.di-osd { height: 36px; padding: 0 16px; spacing: 10px; }
+.di-osd { height: 27px; padding: 0 16px; spacing: 10px; }
 .di-osd-icon { icon-size: 16px; }
 .di-track {
   width: 140px;
@@ -524,7 +523,7 @@
 }
 
 /* ---- System Events ---- */
-.di-event { height: 36px; min-width: 260px; padding: 0 18px 0 16px; spacing: 10px; }
+.di-event { height: 27px; min-width: 260px; padding: 0 18px 0 16px; spacing: 10px; }
 .di-event-icon { icon-size: 16px; }
 .di-event-title { font-weight: bold; font-size: 13px; }
 .di-event-detail { font-size: 13px; font-weight: bold; font-feature-settings: "tnum"; }

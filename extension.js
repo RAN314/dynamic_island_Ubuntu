@@ -60,7 +60,8 @@ const {
 const PowerProxy = Gio.DBusProxy.makeProxyWrapper(loadInterfaceXML('org.freedesktop.UPower.Device'));
 
 // Notch geometry: fused to the screen's top edge, as tall as the panel when compact.
-const COMPACT_H = 36;
+// 与 Yaru 顶栏默认高度一致，避免挤占或遮挡最大化窗口。
+const COMPACT_H = 27;
 // [compact, open] corner radii: concave shoulders where it meets the edge, convex bottom.
 const SHOULDER_R = [6, 18];
 const BOTTOM_R = [16, 30];
