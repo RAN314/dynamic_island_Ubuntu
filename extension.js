@@ -3,7 +3,7 @@
 // GPU-shaded floating glass capsule at top centre with damped spring physics:
 //   idle (time, date, cursor-tracking eyes, live badges)
 //   media (compact cover + time + accent waveform)
-//   hub (expanded capsule: Music + Volume, Shelf/Clipboard, Claude, Alerts, System/Themes)
+//   hub (expanded capsule: Music + Volume, Shelf/Clipboard, Claude, SSH, Alerts, System/Themes)
 //   smart (clipboard math/color/URL actions, downloads, mic privacy)
 //   notif (incoming notification banner) · event (power/network) · osd (volume/brightness)
 
@@ -28,6 +28,7 @@ const {
     formatBytes,
     formatTokens,
     formatSpan,
+    formatAgo,
     parseProcStatLine,
     cpuPercent,
     parseMemInfo,
@@ -78,6 +79,7 @@ const CLAUDE_GICON = Gio.FileIcon.new(Gio.File.new_for_path(
 const CLAUDE_DAYS = 7; // 与 claude_usage.py 的 DAYS 一致
 const CLAUDE_BAR_H = 72;
 const claudeTotal = d => d.input + d.output + d.cache_write + d.cache_read;
+const SSH_TOP = 5; // 未展开时显示的主机数
 const RED_RGB = [1, 0.27, 0.23];
 const GREEN = '#30d158';
 const RED = '#ff453a';
@@ -164,6 +166,10 @@ const icon = (name, style = '') => {
     ic._glyph = name;
     return ic;
 };
+// 显示名：备注名优先，其次是 ssh 配置里的别名。
+const sshTitle = h => h.name || h.alias || h.host;
+// 有别名时直接用别名，让 ssh 配置里的密钥等选项生效。
+const sshArgs = h => (h.alias ? [h.alias] : [...(h.port === 22 ? [] : ['-p', `${h.port}`]), `${h.user}@${h.host}`]);
 const animated = () => St.Settings.get().enable_animations;
 
 // Swaps a glyph in place: the old one shrinks away, the new one springs in.
@@ -330,6 +336,22 @@ const TAB_ART = {
         cr.lineTo(18.5, 11.5);
         cr.moveTo(11.5, 14.7);
         cr.lineTo(16, 14.7);
+        cr.stroke();
+    },
+    // 一个小终端；有连接时提示符变绿。
+    ssh(cr, island) {
+        cr.setSourceRGBA(0.2, 0.2, 0.22, 1);
+        roundedRect(cr, 1, 2.5, 20, 17, 4);
+        cr.fill();
+        cr.setSourceRGBA(...(island._sshHosts.some(h => h.since) ? GREEN_RGB : [0.96, 0.96, 0.97]), 1);
+        cr.setLineWidth(1.8);
+        cr.setLineCap(Cairo.LineCap.ROUND);
+        cr.setLineJoin(Cairo.LineJoin.ROUND);
+        cr.moveTo(5, 7.5);
+        cr.lineTo(8.5, 11);
+        cr.lineTo(5, 14.5);
+        cr.moveTo(11, 14.5);
+        cr.lineTo(16, 14.5);
         cr.stroke();
     },
     // Recent CPU load.
@@ -523,6 +545,9 @@ class Island extends St.Widget {
         this._notifHistory = [];
         this._claudeUsage = null;
         this._claudeInterval = 0;
+        this._sshHosts = [];
+        this._sshAll = false;
+        this._sshEditing = null;
         this._glance = null;
         this._glanceIdx = 0;
         this._glancePrevCpu = null;
@@ -839,7 +864,7 @@ class Island extends St.Widget {
         this._tabButtons = {};
         const tabDefs = [
             ['music', 'Music'], ['shelf', 'Shelf'],
-            ['claude', 'Claude'], ['notifs', 'Alerts'], ['system', 'System'],
+            ['claude', 'Claude'], ['ssh', 'SSH'], ['notifs', 'Alerts'], ['system', 'System'],
         ];
         for (const [id, title] of tabDefs) {
             this._tabOrder.push(id);
@@ -901,6 +926,7 @@ class Island extends St.Widget {
             music: this._buildTabMusic(),
             shelf: this._buildTabShelf(),
             claude: this._buildTabClaude(),
+            ssh: this._buildTabSsh(),
             notifs: this._buildTabNotifs(),
             system: this._buildTabSystem(),
         };
@@ -1304,6 +1330,109 @@ class Island extends St.Widget {
         return root;
     }
 
+    // 最近连接过的 SSH 主机：点击连接，右键编辑。
+    _buildTabSsh() {
+        const root = this._box('di-tab-notifs', true);
+        root.x_align = Clutter.ActorAlign.FILL;
+        const hdr = this._box('di-shelf-hdr');
+        hdr.x_align = Clutter.ActorAlign.FILL;
+        const title = label('di-shelf-title', '最近连接');
+        title.x_expand = true;
+        hdr.add_child(title);
+        this._sshMoreText = label('di-link-text', '');
+        this._sshMoreBtn = pressable({ style_class: 'di-link-btn', child: this._sshMoreText, can_focus: true });
+        this._sshMoreBtn.connect('clicked', () => {
+            this._sshAll = !this._sshAll;
+            this._renderSsh();
+        });
+        hdr.add_child(this._sshMoreBtn);
+
+        this._sshList = this._box('di-shelf-list', true);
+        this._sshList.x_align = Clutter.ActorAlign.FILL;
+        this._sshRows = new Map();
+        this._sshEmpty = label('di-shelf-empty di-dim', '还没有 SSH 记录');
+        this._sshList.add_child(this._sshEmpty);
+        const scroll = new St.ScrollView({
+            style_class: 'di-notif-scroll', x_expand: true, overlay_scrollbars: true,
+            hscrollbar_policy: St.PolicyType.NEVER, vscrollbar_policy: St.PolicyType.AUTOMATIC,
+        });
+        scroll.add_actor(this._sshList);
+        root.add_child(hdr);
+        root.add_child(scroll);
+        return root;
+    }
+
+    _buildSshRow(id) {
+        const row = this._box('di-shelf-item-inner');
+        row.x_align = Clutter.ActorAlign.FILL;
+        const host = () => this._sshHosts.find(h => h.id === id);
+        const dot = new St.Widget({ y_align: Clutter.ActorAlign.CENTER });
+        const pin = icon('view-pin-symbolic', 'di-ssh-pin');
+        const title = label('di-shelf-item-text di-ssh-title');
+        const addr = label('di-shelf-item-meta di-ssh-addr di-dim');
+        const meta = label('di-shelf-item-meta di-dim');
+        for (const l of [title, addr])
+            l.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+        addr.x_expand = true;
+        addr.x_align = Clutter.ActorAlign.START;
+
+        const actions = this._box('di-ssh-actions');
+        const iconBtn = (gicon, name, fn) => {
+            const ic = new St.Icon({ gicon, style_class: 'di-mini-icon' });
+            const b = pressable({
+                style_class: 'di-icon-btn', child: ic, can_focus: true,
+                accessible_name: name, y_align: Clutter.ActorAlign.CENTER,
+            });
+            b.connect('clicked', () => fn(ic));
+            actions.add_child(b);
+        };
+        iconBtn(glyph('utilities-terminal-symbolic'), '终端连接', () => this._openSsh(host()));
+        const apps = Shell.AppSystem.get_default();
+        const code = apps.lookup_app('code.desktop') ?? apps.lookup_app('com.microsoft.VSCode.desktop');
+        if (code)
+            iconBtn(code.get_icon(), '用 VS Code 打开', () => this._openSshInCode(host()));
+        iconBtn(glyph('edit-copy-symbolic'), '复制命令', ic => {
+            this._copyText(['ssh', ...sshArgs(host())].join(' '));
+            ic.gicon = glyph('emblem-ok-symbolic');
+            this._timer(`sshCopy:${id}`, 1200, () => {
+                if (this._sshRows.has(id))
+                    ic.gicon = glyph('edit-copy-symbolic');
+            });
+        });
+
+        const edit = this._box('di-ssh-actions');
+        const textBtn = (text, fn) => {
+            const l = label('di-link-text', text);
+            const b = pressable({ style_class: 'di-link-btn', child: l, can_focus: true, y_align: Clutter.ActorAlign.CENTER });
+            b.connect('clicked', () => {
+                this._sshEditing = null;
+                fn();
+                this._renderSsh();
+            });
+            edit.add_child(b);
+            return l;
+        };
+        textBtn('备注', () => this._renameSsh(host()));
+        const pinText = textBtn('置顶', () => this._sendSsh({ cmd: 'pin', id }));
+        textBtn('移除', () => this._sendSsh({ cmd: 'hide', id }));
+
+        for (const c of [dot, title, pin, addr, meta, actions, edit])
+            row.add_child(c);
+        const btn = pressable({
+            style_class: 'di-shelf-item', child: row, can_focus: true, x_expand: true,
+            button_mask: St.ButtonMask.ONE | St.ButtonMask.THREE,
+        });
+        btn.connect('clicked', (_b, button) => {
+            if (button === 3) {
+                this._sshEditing = this._sshEditing === id ? null : id;
+                this._renderSsh();
+            } else {
+                this._openSsh(host());
+            }
+        });
+        return { btn, dot, pin, title, addr, meta, actions, edit, pinText };
+    }
+
     // Notification history with per-item dismiss and Clear all (also clears GNOME's tray).
     _buildTabNotifs() {
         const root = this._box('di-tab-notifs', true);
@@ -1569,6 +1698,11 @@ class Island extends St.Widget {
             this._renderClaude();
             this._pollClaudeUsage(30);
         }
+        if (id === 'ssh') {
+            this._sshEditing = null;
+            this._renderSsh();
+            this._probeSsh();
+        }
         if (id === 'notifs') {
             this._setUnread('notifs', false);
             this._renderNotifList();
@@ -1635,6 +1769,7 @@ class Island extends St.Widget {
             this._pollClaudeUsage(onTab ? 60 : 300);
             return GLib.SOURCE_CONTINUE;
         });
+        this._startSshMonitor();
         this._warmUp();
     }
 
@@ -2776,6 +2911,157 @@ class Island extends St.Widget {
             val.text = formatTokens(parts[key]);
     }
 
+    // ---- SSH 连接 --------------------------------------------------------
+
+    _startSshMonitor() {
+        let proc;
+        try {
+            proc = Gio.Subprocess.new(['python3', GLib.build_filenamev([Me.path, 'ssh_monitor.py'])],
+                SPAWN_FLAGS | Gio.SubprocessFlags.STDIN_PIPE);
+        } catch (e) {
+            log(`dynamic-island: ssh monitor failed: ${e.message}`);
+            return;
+        }
+        this._sshProc = proc;
+        const out = new Gio.DataInputStream({ base_stream: proc.get_stdout_pipe() });
+        const next = () => out.read_line_async(GLib.PRIORITY_LOW, this._cancellable, (stream, res) => {
+            let line;
+            try {
+                [line] = stream.read_line_finish(res);
+            } catch (_e) {
+                return; // 扩展已停用
+            }
+            if (line === null) { // 监控进程意外退出
+                this._sshProc = null;
+                this._timer('sshRestart', 30000, () => this._startSshMonitor());
+                return;
+            }
+            try {
+                this._sshHosts = JSON.parse(imports.byteArray.toString(line)).hosts;
+                this._paintTab('ssh');
+                this._renderSsh();
+            } catch (e) {
+                logError(e, 'dynamic-island: ssh state');
+            }
+            next();
+        });
+        next();
+    }
+
+    // 关闭标准输入后，监控进程会自行退出。
+    _stopSshMonitor() {
+        try {
+            this._sshProc?.get_stdin_pipe().close(null);
+        } catch (_e) {}
+        this._sshProc = null;
+    }
+
+    _sendSsh(msg) {
+        try {
+            this._sshProc?.get_stdin_pipe().write_all(`${JSON.stringify(msg)}\n`, null);
+        } catch (e) {
+            log(`dynamic-island: ssh command failed: ${e.message}`);
+        }
+    }
+
+    _shownSsh() {
+        return this._sshAll ? this._sshHosts : this._sshHosts.slice(0, SSH_TOP);
+    }
+
+    // 检测整个列表，在线的才能排到前面；监控进程 30 秒内不会重复检测同一台。
+    _probeSsh() {
+        this._sendSsh({ cmd: 'probe', ids: this._sshHosts.map(h => h.id) });
+    }
+
+    _renderSsh() {
+        if (!this._sshList || this._activeTab !== 'ssh')
+            return;
+        const hosts = this._shownSsh();
+        const total = this._sshHosts.length;
+        this._sshMoreBtn.visible = total > SSH_TOP;
+        this._sshMoreText.text = this._sshAll ? '收起' : `全部 ${total} 台`;
+        this._sshEmpty.visible = !total;
+        for (const [id, { btn }] of this._sshRows) {
+            if (!hosts.some(h => h.id === id)) {
+                btn.destroy();
+                this._sshRows.delete(id);
+            }
+        }
+        const now = Date.now() / 1000;
+        hosts.forEach((h, i) => {
+            let row = this._sshRows.get(h.id);
+            if (!row) {
+                row = this._buildSshRow(h.id);
+                this._sshRows.set(h.id, row);
+                this._sshList.add_child(row.btn);
+            }
+            this._sshList.set_child_at_index(row.btn, i);
+            const state = h.since ? 'live' : h.online ? 'on' : h.online === false ? 'off' : 'unknown';
+            row.dot.style_class = `di-ssh-dot di-ssh-${state}`;
+            row.title.text = sshTitle(h);
+            const port = h.port === 22 ? '' : `:${h.port}`;
+            row.addr.text = sshTitle(h) === h.host ? `${h.user}${port}` : `${h.user}@${h.host}${port}`;
+            row.meta.text = h.since ? `已连接 ${formatSpan(now - h.since)}` : formatAgo(h.last && now - h.last);
+            row.pin.visible = h.pinned;
+            row.pinText.text = h.pinned ? '取消置顶' : '置顶';
+            const editing = this._sshEditing === h.id;
+            row.actions.visible = !editing;
+            row.edit.visible = editing;
+        });
+        if (this._view === 'hub') {
+            this._resize();
+            this._timer('sshTick', 30000, () => this._renderSsh());
+        }
+    }
+
+    // 连接失败（ssh 退出码 255）时保留终端窗口，方便看清错误。
+    _openSsh(h) {
+        if (!h)
+            return;
+        this._collapseHub();
+        this._launch(['gnome-terminal', `--title=${sshTitle(h)}`, '--', 'bash', '-c',
+            'ssh "$@"; [ $? -ne 255 ] || read -rp "连接已断开，按回车关闭窗口"', 'ssh', ...sshArgs(h)]);
+    }
+
+    _openSshInCode(h) {
+        if (!h)
+            return;
+        this._collapseHub();
+        const port = h.port === 22 ? '' : `:${h.port}`;
+        this._launch(['code', '--remote', `ssh-remote+${h.alias ?? `${h.user}@${h.host}${port}`}`]);
+    }
+
+    // 带上启动上下文，新窗口才能获得焦点。
+    _launch(argv) {
+        try {
+            const cmd = argv.map(a => GLib.shell_quote(a).replace(/%/g, '%%')).join(' ');
+            Gio.AppInfo.create_from_commandline(cmd, argv[0], Gio.AppInfoCreateFlags.SUPPORTS_STARTUP_NOTIFICATION)
+                .launch([], global.create_app_launch_context(0, -1));
+        } catch (e) {
+            Main.notifyError('无法启动', e.message);
+        }
+    }
+
+    _renameSsh(h) {
+        if (!h)
+            return;
+        this._collapseHub();
+        try {
+            const proc = Gio.Subprocess.new(['zenity', '--entry', '--title=SSH 备注名',
+                `--text=${GLib.markup_escape_text(`${h.user}@${h.host} 的备注名（留空则清除）`, -1)}`,
+                `--entry-text=${h.name}`], SPAWN_FLAGS);
+            proc.communicate_utf8_async(null, this._cancellable, (p, res) => {
+                try {
+                    const [, stdout] = p.communicate_utf8_finish(res);
+                    if (p.get_successful())
+                        this._sendSsh({ cmd: 'rename', id: h.id, name: stdout.trim() });
+                } catch (_e) {}
+            });
+        } catch (e) {
+            Main.notifyError('无法打开备注窗口', e.message);
+        }
+    }
+
     // ---- notification history --------------------------------------------
 
     _recordNotif(notification, info) {
@@ -2923,6 +3209,14 @@ class Island extends St.Widget {
         const today = this._claudeUsage?.days?.[CLAUDE_DAYS - 1];
         if (today && claudeTotal(today) > 0)
             items.push({ tab: 'claude', gicon: CLAUDE_GICON, text: `Today ${formatTokens(claudeTotal(today))} tokens` });
+
+        const live = this._sshHosts.filter(h => h.since);
+        if (live.length) {
+            items.push({
+                tab: 'ssh', gicon: glyph('utilities-terminal-symbolic'),
+                text: `SSH · ${sshTitle(live[0])} ${live.length > 1 ? `+${live.length - 1}` : formatSpan(Date.now() / 1000 - live[0].since)}`,
+            });
+        }
 
         const read = path => {
             try {
@@ -4017,6 +4311,7 @@ class Island extends St.Widget {
             this._tabIndLater = 0;
         }
         this._cancellable.cancel();
+        this._stopSshMonitor();
         for (const id of Object.values(this._timers))
             if (id) GLib.source_remove(id);
         for (const key of ['_warmId', '_progressId', '_eyeInterval', '_sysInterval', '_claudeInterval']) {

@@ -107,6 +107,8 @@ assert.strictEqual(h.formatTokens(12345), '12.3k');
 assert.strictEqual(h.formatTokens(4500000), '4.5M');
 assert.strictEqual(h.formatTokens(226979420), '227M');
 assert.strictEqual(h.formatTokens(NaN), '0');
+assert.deepStrictEqual([null, 5, 150, 7300, 200000].map(h.formatAgo),
+    ['暂无记录', '刚刚', '2 分钟前', '2 小时前', '2 天前']);
 assert.strictEqual(h.formatSpan(40), '<1m');
 assert.strictEqual(h.formatSpan(720), '12m');
 assert.strictEqual(h.formatSpan(4320), '1h 12m');

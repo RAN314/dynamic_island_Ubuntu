@@ -451,6 +451,17 @@
 .di-claude-bar-val { font-size: 10px; font-feature-settings: "tnum"; }
 .di-claude-bar-day { font-size: 10.5px; font-weight: 500; }
 
+/* SSH tab */
+.di-ssh-dot { width: 7px; height: 7px; border-radius: 4px; border: 1px solid transparent; }
+.di-ssh-live { background-color: #30d158; }
+.di-ssh-on { background-color: rgba(255, 255, 255, 0.85); }
+.di-ssh-off { border-color: rgba(255, 255, 255, 0.4); }
+.di-ssh-unknown { background-color: rgba(255, 255, 255, 0.2); }
+.di-ssh-title { font-weight: 500; }
+.di-ssh-addr { max-width: 170px; }
+.di-ssh-pin { icon-size: 11px; color: rgba(235, 240, 248, 0.6); }
+.di-ssh-actions { min-height: 24px; spacing: 2px; }
+
 /* Alerts tab (notification history) */
 .di-tab-notifs { spacing: 8px; padding: 4px 2px; min-width: 460px; }
 .di-notif-scroll { max-height: 196px; }

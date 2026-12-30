@@ -271,6 +271,19 @@ function formatSpan(sec) {
     return m > 0 ? `${m}m` : '<1m';
 }
 
+// 距今多久的中文描述；没有记录时返回“暂无记录”。
+function formatAgo(sec) {
+    if (sec === null || !Number.isFinite(sec))
+        return '暂无记录';
+    if (sec < 60)
+        return '刚刚';
+    if (sec < 3600)
+        return `${Math.floor(sec / 60)} 分钟前`;
+    if (sec < 86400)
+        return `${Math.floor(sec / 3600)} 小时前`;
+    return `${Math.floor(sec / 86400)} 天前`;
+}
+
 // Parse first line of /proc/stat -> { idle, total }
 function parseProcStatLine(line) {
     if (!line || !line.startsWith('cpu '))
@@ -557,6 +570,7 @@ if (typeof module !== 'undefined' && module.exports) {
         formatBytes,
         formatTokens,
         formatSpan,
+        formatAgo,
         parseProcStatLine,
         cpuPercent,
         parseMemInfo,
