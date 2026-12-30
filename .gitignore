@@ -7,6 +7,9 @@ CLAUDE.md
 GEMINI.md
 graphify-out/
 
+# Build output
+*.shell-extension.zip
+
 # Caches and dependencies
 __pycache__/
 *.pyc
