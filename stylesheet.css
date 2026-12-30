@@ -44,15 +44,6 @@
   margin: 0 2px;
 }
 
-.di-pill-timer {
-  font-size: 12.5px;
-  font-weight: bold;
-  font-feature-settings: "tnum";
-  color: #ff9f0a;
-}
-
-.di-timer-ring { width: 20px; height: 20px; }
-
 .di-privacy-dot {
   width: 7px;
   height: 7px;
@@ -118,7 +109,6 @@
 .di-tab-inner { spacing: 3px; }
 .di-tab-icon { width: 22px; height: 22px; icon-size: 20px; }
 .di-tab-logo { color: #d97757; }
-.di-tab-app { icon-size: 10px; }
 .di-tab-label { font-size: 10.5px; font-weight: 500; }
 
 /* Header right: clock stack + pin + close */
@@ -244,21 +234,6 @@
   min-width: 32px;
 }
 
-/* ---- Tab 2: Apps Launcher ---- */
-.di-tab-apps { padding: 6px 2px; }
-.di-apps-row { spacing: 8px; }
-.di-app-tile { padding: 8px 4px; border-radius: 16px; }
-.di-app-tile:focus { background-color: rgba(255, 255, 255, 0.12); }
-.di-app-tile-inner { spacing: 6px; }
-.di-app-icon { icon-size: 44px; }
-.di-app-name {
-  font-size: 11px;
-  font-weight: 500;
-  color: rgba(248, 250, 252, 0.9);
-  max-width: 62px;
-}
-.di-empty { font-size: 12.5px; padding: 24px 0; }
-
 /* ---- Tab 3: Shelf (Clipboard + Downloads) ---- */
 .di-tab-shelf { spacing: 28px; }
 .di-shelf-col {
@@ -303,47 +278,6 @@
   font-feature-settings: "tnum";
 }
 
-/* ---- Tab 5: Focus Timer & Wellness ---- */
-.di-tab-focus { spacing: 10px; padding: 2px 4px 0; }
-.di-focus-row { spacing: 8px; }
-.di-focus-time {
-  font-size: 28px;
-  font-weight: bold;
-  font-feature-settings: "tnum";
-  color: #ff9f0a;
-}
-.di-focus-sub { font-size: 13px; font-weight: 500; color: #ff9f0a; }
-.di-focus-ruler { height: 52px; font-size: 11px; font-weight: bold; border-radius: 8px; }
-.di-focus-ruler:focus { background-color: rgba(255, 159, 10, 0.10); }
-
-.di-chip {
-  padding: 5px 11px;
-  border-radius: 99px;
-  background-color: rgba(255, 255, 255, 0.08);
-  transition-duration: 120ms;
-}
-.di-chip:hover { background-color: rgba(255, 255, 255, 0.16); }
-.di-chip.di-chip-active { background-color: rgba(255, 159, 10, 0.18); color: #ff9f0a; }
-.di-chip-text { font-size: 11.5px; font-weight: 500; }
-
-.di-focus-start {
-  padding: 8px 18px;
-  border-radius: 99px;
-  background-color: rgba(255, 159, 10, 0.18);
-  transition-duration: 120ms;
-}
-.di-focus-start-text { font-size: 13px; font-weight: 500; color: #ff9f0a; }
-.di-focus-round {
-  width: 34px;
-  height: 34px;
-  border-radius: 17px;
-  background-color: rgba(255, 159, 10, 0.18);
-  transition-duration: 120ms;
-}
-.di-focus-round-icon { icon-size: 15px; color: #ff9f0a; }
-.di-focus-start:hover, .di-focus-round:hover,
-.di-focus-start:focus, .di-focus-round:focus { background-color: rgba(255, 159, 10, 0.34); }
-
 /* ---- Tab 5: System & Themes ---- */
 .di-tab-system { spacing: 20px; padding: 4px 2px; }
 .di-stats-row { spacing: 18px; }
@@ -362,7 +296,7 @@
 .di-theme-btn:focus, .di-eyes-btn:focus { background-color: rgba(255, 255, 255, 0.22); }
 .di-eyes-btn:hover .di-stat-key { color: #ffffff; }
 
-/* ---- Smart Context Pill (clipboard math/color/URL, downloads, privacy, focus done) ---- */
+/* ---- Smart Context Pill (clipboard math/color/URL, downloads, privacy) ---- */
 .di-smart {
   min-width: 310px;
   max-width: 480px;

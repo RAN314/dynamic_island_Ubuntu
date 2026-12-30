@@ -3,8 +3,8 @@
 // GPU-shaded floating glass capsule at top centre with damped spring physics:
 //   idle (time, date, cursor-tracking eyes, live badges)
 //   media (compact cover + time + accent waveform)
-//   hub (expanded capsule: Music + Volume, Apps, Shelf/Clipboard, Focus, System/Themes)
-//   smart (clipboard math/color/URL actions, downloads, mic privacy, focus celebration)
+//   hub (expanded capsule: Music + Volume, Shelf/Clipboard, Claude, Alerts, System/Themes)
+//   smart (clipboard math/color/URL actions, downloads, mic privacy)
 //   notif (incoming notification banner) · event (power/network) · osd (volume/brightness)
 
 const { Clutter, Gio, GLib, GObject, GnomeBluetooth, Graphene, Meta, NM, Pango, Shell, St, GdkPixbuf, UPowerGlib: UPower } = imports.gi;
@@ -12,10 +12,8 @@ const Cairo = imports.cairo;
 const Main = imports.ui.main;
 const Mpris = imports.ui.mpris;
 const MessageTray = imports.ui.messageTray;
-const AppFavorites = imports.ui.appFavorites;
 const Volume = imports.ui.status.volume;
 const ExtensionUtils = imports.misc.extensionUtils;
-const PangoCairo = imports.gi.PangoCairo;
 const { loadInterfaceXML } = imports.misc.fileUtils;
 
 const Me = ExtensionUtils.getCurrentExtension();
@@ -26,9 +24,7 @@ const {
     EYE_MOOD_ORDER,
     resolveEyeMood,
     notchRadii,
-    rulerMinute,
     classifyClipboard,
-    formatDuration,
     formatBytes,
     formatTokens,
     formatSpan,
@@ -61,10 +57,6 @@ const CANVAS_H = 320;
 // Springs as [angular frequency, damping ratio]: a small bounce opening, none closing.
 const SPRING_GROW = [2 * Math.PI / 0.42, 0.8];
 const SPRING_SHRINK = [2 * Math.PI / 0.45, 1];
-const SPRING_RULER = [2 * Math.PI / 0.3, 0.72];
-const RULER_MAX = 60;
-const RULER_PAD = 12;
-const SESSIONS_PER_CYCLE = 4;
 const TAB_LINE_W = 16;
 const CPU_HISTORY = 12;
 const BAR_REST = [0.45, 0.95, 0.65, 0.3, 0.5];
@@ -75,7 +67,6 @@ const OSD_MS = 1500;
 const EVENT_MS = 3000;
 const DEVICE_MS = 4000;
 const PEEK_MS = 3500;
-const WELLNESS_SEC = 20 * 60;
 const GLANCE_MS = 5000;
 const NOTIF_HISTORY_MAX = 30;
 // INHERIT_FDS lets GLib use posix_spawn. Its default, fork, copies the whole shell's page tables and
@@ -91,7 +82,7 @@ const BLUE = '#0a84ff';
 const AMBER = '#ff9f0a';
 const TIMER_RGB = [1, 0.62, 0.04];
 const GREEN_RGB = [0.19, 0.82, 0.35];
-// Countdown outline (focus), concentric with the capsule's sides and bottom.
+// Outline light, concentric with the capsule's sides and bottom.
 const EDGE_WIDTH = 5;
 const EDGE_INSET = 7;
 const LAYER_MARGIN = 48; // three blur sigmas: the backdrop edge must not darken the glass
@@ -131,7 +122,6 @@ const appByName = name => {
     }
     return null;
 };
-
 
 // Freedesktop icon names drawn from the bundled Phosphor set, so every glyph shares one weight
 // whatever icon theme is installed. Names not listed fall back to that theme.
@@ -250,51 +240,6 @@ function dropIn(actor, delay, { from = -10, scale = 1 } = {}) {
     actor.ease({ opacity: 255, delay, duration: 200, mode: Clutter.AnimationMode.EASE_OUT_QUAD });
 }
 
-// Label whose changed characters roll, like a mechanical counter.
-const RollingLabel = GObject.registerClass(
-class RollingLabel extends St.BoxLayout {
-    _init(style) {
-        super._init({ y_align: Clutter.ActorAlign.CENTER });
-        this._style = style; // on each character: St does not inherit font weight
-        this._text = '';
-    }
-
-    set text(text) {
-        if (text === this._text)
-            return;
-        const roll = text.length === this._text.length && this.mapped && animated();
-        if (text.length !== this._text.length) {
-            this.destroy_all_children();
-            for (let i = 0; i < text.length; i++) {
-                this.add_child(new St.Widget({
-                    layout_manager: new Clutter.BinLayout(), clip_to_allocation: true,
-                }));
-            }
-        }
-        const prev = this._text;
-        this._text = text;
-        this.accessible_name = text;
-        this.get_children().forEach((cell, i) => {
-            if (cell.get_n_children() && prev[i] === text[i])
-                return;
-            const old = cell.get_last_child();
-            cell.get_children().filter(c => c !== old || !roll).forEach(c => c.destroy());
-            const next = new St.Label({ style_class: this._style, text: text[i] });
-            cell.add_child(next);
-            if (!roll)
-                return;
-            const dy = Math.round(cell.height * 0.7);
-            old.remove_all_transitions();
-            old.ease({
-                translation_y: dy, opacity: 0, duration: 260, mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
-                onComplete: () => old.destroy(),
-            });
-            next.set({ translation_y: -dy, opacity: 0 });
-            next.ease({ translation_y: 0, opacity: 255, duration: 320, mode: Clutter.AnimationMode.EASE_OUT_CUBIC });
-        });
-    }
-});
-
 const label = (style, text = '') => new St.Label({ style_class: style, text, y_align: Clutter.ActorAlign.CENTER });
 
 // Circular gauge: dim full track, bright arc clockwise from 12 o'clock for frac (0..1).
@@ -361,18 +306,6 @@ const TAB_ART = {
             cr.arc(18.5, 4, 3, 0, 2 * Math.PI);
             cr.fill();
         }
-    },
-    // A kitchen timer: the wedge is the minutes left out of an hour.
-    focus(cr, island) {
-        cr.setSourceRGBA(1, 1, 1, 1);
-        cr.setLineWidth(1.8);
-        cr.arc(11, 11, 9, 0, 2 * Math.PI);
-        cr.stroke();
-        cr.setSourceRGBA(...TIMER_RGB, 1);
-        cr.moveTo(11, 11);
-        cr.arc(11, 11, 6.3, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * Math.min(1, island._focusRemSec / 3600));
-        cr.closePath();
-        cr.fill();
     },
     // A lock-screen stack of banners; the app square turns red while something is unread.
     notifs(cr, island) {
@@ -574,12 +507,6 @@ class Island extends St.Widget {
         this._downloads = [];
         this._micApps = [];
 
-        this._focusTotalSec = (this._config.focusMin || 25) * 60;
-        this._focusRemSec = this._focusTotalSec;
-        this._focusRunning = false;
-        this._focusSessions = 0;
-        this._focusInterval = 0;
-        this._wellnessInterval = 0;
         this._eyeInterval = 0;
         this._blinkTimeout = 0;
         this._sysInterval = 0;
@@ -665,9 +592,7 @@ class Island extends St.Widget {
         }, this);
         Shell.AppSystem.get_default().connectObject('installed-changed', () => {
             this._appCache.clear();
-            this._rebuildAppsGrid();
         }, this);
-        AppFavorites.getAppFavorites().connectObject('changed', () => this._rebuildAppsGrid(), this);
 
         this._pad.connect('notify::hover', () => this._onHover());
         this._pad.connect('button-release-event', (_a, e) => this._onClick(e));
@@ -687,8 +612,6 @@ class Island extends St.Widget {
         this._watchMixer();
         this._watchClipboard();
         this._watchDownloads();
-        this._rebuildAppsGrid();
-        this._syncWellness();
     }
 
     // ---- config ----------------------------------------------------------
@@ -697,8 +620,6 @@ class Island extends St.Widget {
         const defaults = {
             theme: 'midnight',
             eyeMood: 'auto',
-            wellness: false,
-            focusMin: 25,
         };
         try {
             const [ok, bytes] = GLib.file_get_contents(CONFIG_FILE);
@@ -711,9 +632,6 @@ class Island extends St.Widget {
                     return {
                         theme: THEMES[parsed.theme] ? parsed.theme : defaults.theme,
                         eyeMood,
-                        wellness: typeof parsed.wellness === 'boolean' ? parsed.wellness : defaults.wellness,
-                        focusMin: Number.isInteger(parsed.focusMin) && parsed.focusMin >= 1 && parsed.focusMin <= RULER_MAX
-                            ? parsed.focusMin : defaults.focusMin,
                     };
                 }
             }
@@ -802,10 +720,6 @@ class Island extends St.Widget {
         this._eyesWrap = this._buildEyes();
         this._eyesWrap.visible = this._config.eyeMood !== 'off';
 
-        this._idleTimerChip = label('di-pill-timer', '');
-        this._idleTimerChip.visible = false;
-        this._idleTimerRing = this._timerRing();
-
         this._idleMicDot = new St.Widget({
             style_class: 'di-privacy-dot', y_align: Clutter.ActorAlign.CENTER, visible: false,
         });
@@ -830,21 +744,11 @@ class Island extends St.Widget {
         this._idleMain.add_child(this._idleDate);
         this._idleMain.add_child(this._glanceBox);
 
-        v.add_child(this._idleTimerRing);
         v.add_child(this._idleMain);
         v.add_child(this._eyesWrap);
-        v.add_child(this._idleTimerChip);
         v.add_child(this._idleMicDot);
         v.add_child(this._dot);
         return v;
-    }
-
-    _timerRing() {
-        const ring = new St.DrawingArea({
-            style_class: 'di-timer-ring', y_align: Clutter.ActorAlign.CENTER, visible: false,
-        });
-        ring.connect('repaint', area => drawRing(area, this._focusRemSec / this._focusTotalSec, TIMER_RGB, 2.5));
-        return ring;
     }
 
     _buildMedia() {
@@ -855,9 +759,6 @@ class Island extends St.Widget {
         });
         this._mediaTitleSmall = label('di-media-compact-title');
         this._mediaTitleSmall.clutter_text.ellipsize = Pango.EllipsizeMode.END;
-        this._mediaTimerChip = label('di-pill-timer', '');
-        this._mediaTimerChip.visible = false;
-        this._mediaTimerRing = this._timerRing();
         this._mediaMicDot = new St.Widget({
             style_class: 'di-privacy-dot', y_align: Clutter.ActorAlign.CENTER, visible: false,
         });
@@ -865,8 +766,6 @@ class Island extends St.Widget {
         v.add_child(this._artSmall);
         v.add_child(this._playerBadgeSmall);
         v.add_child(this._mediaTitleSmall);
-        v.add_child(this._mediaTimerRing);
-        v.add_child(this._mediaTimerChip);
         v.add_child(this._mediaMicDot);
         v.add_child(this._barsSmall);
         return v;
@@ -880,10 +779,6 @@ class Island extends St.Widget {
         }
         if (id === 'claude')
             return new St.Icon({ ...place, style_class: 'di-tab-icon di-tab-logo', gicon: CLAUDE_GICON });
-        if (id === 'apps') {
-            this._appsMini = new Clutter.GridLayout({ row_spacing: 2, column_spacing: 2 });
-            return new St.Widget({ ...place, layout_manager: this._appsMini });
-        }
         const area = new St.DrawingArea(place);
         area.connect('repaint', () => {
             const cr = area.get_context();
@@ -940,8 +835,8 @@ class Island extends St.Widget {
         this._tabOrder = [];
         this._tabButtons = {};
         const tabDefs = [
-            ['music', 'Music'], ['apps', 'Apps'], ['shelf', 'Shelf'],
-            ['focus', 'Focus'], ['claude', 'Claude'], ['notifs', 'Alerts'], ['system', 'System'],
+            ['music', 'Music'], ['shelf', 'Shelf'],
+            ['claude', 'Claude'], ['notifs', 'Alerts'], ['system', 'System'],
         ];
         for (const [id, title] of tabDefs) {
             this._tabOrder.push(id);
@@ -1001,9 +896,7 @@ class Island extends St.Widget {
         // ---- Tab body container ----
         this._tabPages = {
             music: this._buildTabMusic(),
-            apps: this._buildTabApps(),
             shelf: this._buildTabShelf(),
-            focus: this._buildTabFocus(),
             claude: this._buildTabClaude(),
             notifs: this._buildTabNotifs(),
             system: this._buildTabSystem(),
@@ -1170,63 +1063,6 @@ class Island extends St.Widget {
         return root;
     }
 
-    _buildTabApps() {
-        const root = this._box('di-tab-apps', true);
-        root.x_align = Clutter.ActorAlign.FILL;
-        this._appsRow = this._box('di-apps-row');
-        this._appsRow.x_align = Clutter.ActorAlign.FILL;
-        root.add_child(this._appsRow);
-        return root;
-    }
-
-    _rebuildAppsGrid() {
-        if (!this._appsRow)
-            return;
-        this._appsRow.destroy_all_children();
-        const favs = AppFavorites.getAppFavorites().getFavorites().slice(0, 7);
-        const mini = this._tabButtons.apps.ic;
-        mini.destroy_all_children();
-        favs.slice(0, 4).forEach((app, i) => this._appsMini.attach(
-            new St.Icon({ gicon: app.get_icon(), style_class: 'di-tab-app' }), i % 2, i >> 1, 1, 1));
-        if (favs.length === 0) {
-            this._appsRow.add_child(label('di-empty di-dim', 'Pin favorite apps to your dock to launch them here.'));
-            return;
-        }
-        for (const app of favs) {
-            const tile = this._box('di-app-tile-inner', true);
-            const ic = new St.Icon({ gicon: app.get_icon(), style_class: 'di-app-icon' });
-            const nm = label('di-app-name', app.get_name());
-            nm.x_align = Clutter.ActorAlign.CENTER; // vertical boxes left-align labels otherwise
-            nm.clutter_text.ellipsize = Pango.EllipsizeMode.END;
-            ic.set_pivot_point(0.5, 0.5);
-            tile.add_child(ic);
-            tile.add_child(nm);
-            const btn = pressable({ style_class: 'di-app-tile', child: tile, can_focus: true, x_expand: true });
-            btn.connect('notify::hover', () => ic.ease({
-                scale_x: btn.hover ? 1.14 : 1, scale_y: btn.hover ? 1.14 : 1,
-                duration: 220, mode: Clutter.AnimationMode.EASE_OUT_BACK,
-            }));
-            btn.connect('clicked', () => {
-                app.activate();
-                this._collapseHub();
-            });
-            this._appsRow.add_child(btn);
-        }
-    }
-
-    _popApps() {
-        if (!animated())
-            return;
-        this._appsRow.get_children().forEach((btn, i) => {
-            btn.remove_all_transitions();
-            btn.set({ scale_x: 0.6, scale_y: 0.6, opacity: 0 });
-            btn.ease({
-                scale_x: 1, scale_y: 1, delay: 28 * i, duration: 340, mode: Clutter.AnimationMode.EASE_OUT_BACK,
-            });
-            btn.ease({ opacity: 255, delay: 28 * i, duration: 160, mode: Clutter.AnimationMode.EASE_OUT_QUAD });
-        });
-    }
-
     _buildTabShelf() {
         const root = this._box('di-tab-shelf');
         root.x_align = Clutter.ActorAlign.FILL;
@@ -1274,152 +1110,6 @@ class Island extends St.Widget {
         this._renderClipList();
         this._renderDownloadList();
         return root;
-    }
-
-    _buildTabFocus() {
-        const root = this._box('di-tab-focus', true);
-        root.x_align = Clutter.ActorAlign.FILL;
-
-        const row = (...actors) => {
-            const box = this._box('di-focus-row');
-            box.x_align = Clutter.ActorAlign.FILL;
-            actors.forEach(a => box.add_child(a));
-            root.add_child(box);
-        };
-        const spacer = () => new St.Widget({ x_expand: true });
-        const round = (iconName, name, cb) => {
-            const b = pressable({
-                style_class: 'di-focus-round', child: icon(iconName, 'di-focus-round-icon'),
-                can_focus: true, accessible_name: name, y_align: Clutter.ActorAlign.CENTER,
-            });
-            b.connect('clicked', cb);
-            return b;
-        };
-
-        this._focusTimeLbl = new RollingLabel('di-focus-time');
-        this._focusSubLbl = label('di-focus-sub');
-        row(this._focusTimeLbl, spacer(), this._focusSubLbl);
-
-        root.add_child(this._buildRuler());
-
-        this._focusToggleBtn = pressable({
-            style_class: 'di-focus-start', child: label('di-focus-start-text', 'Start Timer'), can_focus: true,
-        });
-        this._focusToggleBtn.connect('clicked', () => this._toggleFocus());
-        this._wellnessBtn = pressable({
-            style_class: 'di-chip', child: label('di-chip-text', 'Eye 20m'), can_focus: true,
-            y_align: Clutter.ActorAlign.CENTER,
-        });
-        this._wellnessBtn.connect('clicked', () => {
-            this._config.wellness = !this._config.wellness;
-            this._saveConfig();
-            this._syncWellness();
-        });
-        row(this._focusToggleBtn, spacer(), this._wellnessBtn,
-            round('edit-undo-symbolic', 'Reset timer', () => this._resetFocus()),
-            round('media-skip-forward-symbolic', 'Skip to next session', () => this._skipFocus()));
-
-        this._syncFocusUi();
-        return root;
-    }
-
-    // Minute ruler: click, drag or arrow keys pick the length; while running it shows time left.
-    _buildRuler() {
-        this._rulerSpring = { pos: 0, vel: 0 };
-        this._ruler = new St.DrawingArea({
-            style_class: 'di-focus-ruler', reactive: true, can_focus: true, x_expand: true,
-            x_align: Clutter.ActorAlign.FILL, accessible_name: 'Focus length',
-        });
-        this._ruler.connect('repaint', area => this._drawRuler(area));
-        this._ruler.connect('button-press-event', (a, e) => this._scrubRuler(a, e));
-        this._ruler.connect('button-release-event', () => Clutter.EVENT_STOP);
-        this._ruler.connect('motion-event', (a, e) =>
-            e.get_state() & Clutter.ModifierType.BUTTON1_MASK ? this._scrubRuler(a, e) : Clutter.EVENT_PROPAGATE);
-        this._ruler.connect('key-press-event', (_a, e) => {
-            const step = { [Clutter.KEY_Left]: -1, [Clutter.KEY_Right]: 1 }[e.get_key_symbol()];
-            if (!step || this._focusRunning)
-                return Clutter.EVENT_PROPAGATE;
-            this._setFocusMinutes(Math.max(1, Math.min(RULER_MAX, this._config.focusMin + step)));
-            return Clutter.EVENT_STOP;
-        });
-        return this._ruler;
-    }
-
-    _scrubRuler(actor, event) {
-        if (this._focusRunning)
-            return Clutter.EVENT_STOP;
-        const [ok, x] = actor.transform_stage_point(...event.get_coords());
-        const min = rulerMinute(x, actor.width, RULER_PAD, RULER_MAX);
-        if (ok && (min !== this._config.focusMin || this._focusRemSec !== this._focusTotalSec))
-            this._setFocusMinutes(min);
-        return Clutter.EVENT_STOP;
-    }
-
-    // Springs the pointer to the current time; snaps when nobody would see the motion.
-    _syncRuler() {
-        const s = this._rulerSpring;
-        this._rulerTarget = this._focusRemSec / 60;
-        const seen = this._ruler.mapped && St.Settings.get().enable_animations;
-        if (!seen || (Math.abs(s.pos - this._rulerTarget) < 0.05 && !this._rulerAnim?.is_playing())) {
-            this._rulerAnim?.stop();
-            s.pos = this._rulerTarget;
-            s.vel = 0;
-            this._ruler.queue_repaint();
-            return;
-        }
-        if (!this._rulerAnim) {
-            this._rulerAnim = new Clutter.Timeline({ actor: this, duration: 1000, repeat_count: -1 });
-            this._rulerAnim.connect('new-frame', () => {
-                const now = GLib.get_monotonic_time();
-                stepSpring(s, this._rulerTarget, ...SPRING_RULER, Math.min((now - this._rulerAt) / 1e6, 0.05));
-                this._rulerAt = now;
-                if (Math.abs(s.pos - this._rulerTarget) < 0.01 && Math.abs(s.vel) < 0.05) {
-                    s.pos = this._rulerTarget;
-                    this._rulerAnim.stop();
-                }
-                this._ruler.queue_repaint();
-            });
-        }
-        if (!this._rulerAnim.is_playing()) {
-            this._rulerAt = GLib.get_monotonic_time();
-            this._rulerAnim.start();
-        }
-    }
-
-    _drawRuler(area) {
-        const cr = area.get_context();
-        const [w] = area.get_surface_size();
-        const val = this._rulerSpring.pos;
-        const step = (w - 2 * RULER_PAD) / RULER_MAX;
-        const layout = PangoCairo.create_layout(cr);
-        const font = area.get_theme_node().get_font().copy();
-        layout.set_font_description(font);
-        cr.setLineCap(Cairo.LineCap.ROUND);
-        for (let m = 0; m <= RULER_MAX; m++) {
-            const major = m % 5 === 0;
-            const x = RULER_PAD + m * step;
-            const lit = Math.max(0, Math.min(1, val - m + 1)); // fades as the pointer passes
-            const lift = 5 * Math.exp(-(((m - val) / 1.6) ** 2)); // ticks rise near the pointer
-            cr.setSourceRGBA(...TIMER_RGB, 0.24 + 0.76 * lit);
-            cr.setLineWidth(major ? 2 : 1.3);
-            cr.moveTo(x, 38);
-            cr.lineTo(x, 38 - (major ? 16 : 10) - (major ? lift * 0.4 : lift));
-            cr.stroke();
-            if (major) {
-                layout.set_text(`${m}`, -1);
-                const [tw] = layout.get_pixel_size();
-                cr.moveTo(x - tw / 2, 0);
-                PangoCairo.show_layout(cr, layout);
-            }
-        }
-        const px = RULER_PAD + val * step;
-        cr.setSourceRGBA(...TIMER_RGB, 1);
-        cr.moveTo(px, 42);
-        cr.lineTo(px + 5, 50);
-        cr.lineTo(px - 5, 50);
-        cr.closePath();
-        cr.fill();
-        cr.$dispose();
     }
 
     _buildTabSystem() {
@@ -1609,7 +1299,7 @@ class Island extends St.Widget {
         return root;
     }
 
-    // Smart context pill (clipboard math/color/URL, mic privacy, downloads, focus celebration).
+    // Smart context pill (clipboard math/color/URL, mic privacy, downloads).
     _buildSmart() {
         const v = this._box('di-smart', true);
         const row = this._box('di-smart-row');
@@ -1835,12 +1525,6 @@ class Island extends St.Widget {
         this._syncEdge();
         this._syncBars();
         this._syncProgressPoll();
-        if (id === 'apps')
-            this._popApps();
-        if (id === 'focus') {
-            this._rulerSpring.pos = 0;
-            this._syncRuler();
-        }
         if (id === 'shelf') {
             this._setUnread('shelf', false);
             this._refreshDownloads();
@@ -2346,7 +2030,6 @@ class Island extends St.Widget {
             criticalBattery: onBattery && this._powerState.pct <= 10,
             lowBattery: onBattery && this._powerState.pct <= 20,
             cpuTemp: this._cpuTemp,
-            focusRunning: this._focusRunning,
             cursorClose: dist < 115,
             happyBoost: now < mood.happyUntil,
             hour: new Date().getHours(),
@@ -2362,7 +2045,7 @@ class Island extends St.Widget {
             this._eyeClock.start();
     }
 
-    // ---- smart context pill (clipboard / downloads / privacy / focus) ----
+    // ---- smart context pill (clipboard / downloads / privacy) ----
 
     showSmart({ iconName, swatchHex, title, sub, actionLabel, onAction, accent, dotColor, durationMs = SMART_MS }) {
         this._smart = { onAction };
@@ -2599,95 +2282,6 @@ class Island extends St.Widget {
         }
     }
 
-    // ---- focus timer & wellness ------------------------------------------
-
-    _setFocusMinutes(min) {
-        this._config.focusMin = min;
-        this._timer('focus-save', 400, () => this._saveConfig()); // one write per drag
-        this._focusTotalSec = min * 60;
-        this._focusRemSec = this._focusTotalSec;
-        if (this._focusRunning)
-            this._stopFocusTick();
-        this._syncFocusUi();
-    }
-
-    _toggleFocus() {
-        if (this._focusRunning) {
-            this._stopFocusTick();
-        } else {
-            if (this._focusRemSec <= 0)
-                this._focusRemSec = this._focusTotalSec;
-            this._focusRunning = true;
-            this._focusInterval = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 1, () => {
-                this._focusRemSec = Math.max(0, this._focusRemSec - 1);
-                this._syncFocusUi();
-                if (this._focusRemSec === 0) {
-                    this._stopFocusTick();
-                    this._focusSessions++;
-                    this._focusRemSec = this._focusTotalSec;
-                    this._syncFocusUi();
-                    this._boostHappyEyes(20);
-                    this.showSmart({
-                        iconName: 'emblem-ok-symbolic',
-                        title: `Well done! Focus session ${this._focusSessions} complete`,
-                        sub: '5 min break',
-                        actionLabel: 'Restart',
-                        accent: AMBER,
-                        durationMs: 7000,
-                        onAction: () => this._toggleFocus(),
-                    });
-                    return GLib.SOURCE_REMOVE;
-                }
-                return GLib.SOURCE_CONTINUE;
-            });
-        }
-        this._syncFocusUi();
-    }
-
-    _resetFocus() {
-        this._stopFocusTick();
-        this._focusRemSec = this._focusTotalSec;
-        this._syncFocusUi();
-    }
-
-    _skipFocus() {
-        this._focusSessions++;
-        this._resetFocus();
-    }
-
-    _stopFocusTick() {
-        this._focusRunning = false;
-        if (this._focusInterval) {
-            GLib.source_remove(this._focusInterval);
-            this._focusInterval = 0;
-        }
-    }
-
-    _syncFocusUi() {
-        const txt = formatDuration(this._focusRemSec);
-        const fresh = this._focusRemSec === this._focusTotalSec;
-        this._focusTimeLbl.text = txt;
-        this._focusSubLbl.text =
-            `Focus ${this._focusSessions % SESSIONS_PER_CYCLE + 1}/${SESSIONS_PER_CYCLE}`;
-        this._focusToggleBtn.child.text = this._focusRunning ? 'Pause' : fresh ? 'Start Timer' : 'Resume';
-        this._syncRuler();
-        for (const chip of [this._idleTimerChip, this._mediaTimerChip]) {
-            chip.visible = this._focusRunning;
-            if (this._focusRunning)
-                chip.text = txt;
-        }
-        for (const area of [this._idleTimerRing, this._mediaTimerRing]) {
-            if (this._focusRunning && !area.visible)
-                sweepIn(area);
-            area.visible = this._focusRunning;
-            area.queue_repaint();
-        }
-        this._syncEdge();
-        this._paintTab('focus');
-        if (this._view === 'idle' || this._view === 'media')
-            this._resize();
-    }
-
     // One pass of light round the outline as something arrives, in that thing's own colour.
     _sweepLight(rgb) {
         if (!animated())
@@ -2701,12 +2295,6 @@ class Island extends St.Widget {
     _edgeState() {
         if (this._light?.view === this._view)
             return { rgb: this._light.rgb, kind: 'light' };
-        if (this._view === 'hub' && this._activeTab === 'focus' && this._focusRemSec < this._focusTotalSec) {
-            return {
-                frac: this._focusRemSec / this._focusTotalSec, rgb: TIMER_RGB,
-                alpha: this._focusRunning ? 1 : 0.45, kind: 'focus',
-            };
-        }
         return null;
     }
 
@@ -2799,32 +2387,6 @@ class Island extends St.Widget {
             cr.setLineWidth(EDGE_WIDTH * (0.9 - 0.5 * near));
             cr.setDash([to - from, 2 * len], 2 * len + (to - from) - from);
             trace();
-        }
-    }
-
-    _syncWellness() {
-        if (this._wellnessBtn) {
-            if (this._config.wellness)
-                this._wellnessBtn.add_style_class_name('di-chip-active');
-            else
-                this._wellnessBtn.remove_style_class_name('di-chip-active');
-        }
-        if (this._config.wellness && !this._wellnessInterval) {
-            this._wellnessInterval = GLib.timeout_add_seconds(GLib.PRIORITY_LOW, WELLNESS_SEC, () => {
-                if (!Main.layoutManager.primaryMonitor?.inFullscreen) {
-                    this.showSmart({
-                        iconName: 'face-smile-symbolic',
-                        title: 'Take a sip of water & rest your eyes',
-                        sub: '20-20-20 break',
-                        accent: GREEN,
-                        durationMs: 6000,
-                    });
-                }
-                return GLib.SOURCE_CONTINUE;
-            });
-        } else if (!this._config.wellness && this._wellnessInterval) {
-            GLib.source_remove(this._wellnessInterval);
-            this._wellnessInterval = 0;
         }
     }
 
@@ -4414,7 +3976,6 @@ class Island extends St.Widget {
     _onDestroy() {
         this._activeBars = null;
         this._morph?.stop();
-        this._rulerAnim?.stop();
         this._eyeClock.stop();
         if (this._flyLater)
             Meta.later_remove(this._flyLater);
@@ -4425,7 +3986,7 @@ class Island extends St.Widget {
         this._cancellable.cancel();
         for (const id of Object.values(this._timers))
             if (id) GLib.source_remove(id);
-        for (const key of ['_warmId', '_progressId', '_focusInterval', '_wellnessInterval', '_eyeInterval', '_sysInterval', '_claudeInterval']) {
+        for (const key of ['_warmId', '_progressId', '_eyeInterval', '_sysInterval', '_claudeInterval']) {
             if (this[key]) {
                 GLib.source_remove(this[key]);
                 this[key] = 0;
@@ -4444,7 +4005,6 @@ class Island extends St.Widget {
         for (const { device } of this._btDevices.values())
             device.disconnectObject(this);
         this._btDevices.clear();
-        AppFavorites.getAppFavorites().disconnectObject(this);
         Gio.DBus.session.signal_unsubscribe(this._nameSub);
         Gio.DBus.session.signal_unsubscribe(this._seekSub);
         this._notification?.disconnectObject(this);
