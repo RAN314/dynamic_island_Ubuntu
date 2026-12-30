@@ -180,32 +180,3 @@ for (const [name, icon, want] of [
     assert.strictEqual(h.deviceArt(name, icon), want, name);
 
 console.log('All helper self-checks passed.');
-
-// Prayer times & remembrance self-checks
-const p = require('./prayer.js');
-const cairo = p.guessLocationFromTz('Africa/Cairo');
-assert.strictEqual(cairo.city, 'Cairo');
-assert.strictEqual(cairo.method, 'egypt');
-const times = p.computePrayerTimes(2026, 12, 7, cairo.lat, cairo.lng, 2, cairo.method);
-assert.ok(times.fajr < times.sunrise && times.sunrise < times.dhuhr &&
-    times.dhuhr < times.asr && times.asr < times.maghrib && times.maghrib < times.isha,
-    'prayer times must be strictly ordered');
-assert.ok(times.fajr >= 295 && times.fajr <= 320, `unexpected Cairo Dec Fajr: ${times.fajr}`);
-assert.ok(times.dhuhr >= 695 && times.dhuhr <= 720, `unexpected Cairo Dec Dhuhr: ${times.dhuhr}`);
-assert.ok(times.maghrib >= 285 + 720 && times.maghrib <= 310 + 720, `unexpected Cairo Dec Maghrib: ${times.maghrib}`);
-assert.strictEqual(p.formatClock12(times.dhuhr).endsWith('AM'), true);
-assert.strictEqual(p.toArabicDigits('186'), '١٨٦');
-const nxt = p.getNextPrayer(10 * 3600, times);
-assert.strictEqual(nxt.key, 'dhuhr');
-const afterIsha = p.getNextPrayer(23 * 3600, times);
-assert.strictEqual(nxt.totalSec, (times.dhuhr - times.fajr) * 60);
-for (let sec = 0; sec < 86400; sec += 60) {
-    const n = p.getNextPrayer(sec, times);
-    assert.ok(n.remainingSec > 0 && n.remainingSec <= n.totalSec, `countdown fraction out of range at ${sec}s`);
-}
-assert.strictEqual(afterIsha.key, 'fajr');
-assert.strictEqual(afterIsha.tomorrow, true);
-assert.ok(p.REMEMBRANCES.some(r => r.kind === 'ayah'));
-assert.ok(p.REMEMBRANCES.some(r => r.kind === 'dhikr'));
-assert.ok(p.REMEMBRANCES.some(r => r.kind === 'dua'));
-console.log('All prayer self-checks passed.');

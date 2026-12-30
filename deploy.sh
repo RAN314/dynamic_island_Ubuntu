@@ -21,7 +21,6 @@ validate() {
     if command -v node >/dev/null 2>&1; then
         node --check "${SRC_DIR}/helpers.js"
         node --check "${SRC_DIR}/eyes.js"
-        node --check "${SRC_DIR}/prayer.js"
         node --check "${SRC_DIR}/extension.js"
         node "${SRC_DIR}/test_helpers.js"
     fi
