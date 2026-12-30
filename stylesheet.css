@@ -462,6 +462,10 @@
 .di-ssh-pin { icon-size: 11px; color: rgba(235, 240, 248, 0.6); }
 .di-ssh-actions { min-height: 24px; spacing: 2px; }
 
+/* Agents tab */
+.di-agent { padding: 7px 6px; }
+.di-agent-prompt { max-width: 230px; }
+
 /* Alerts tab (notification history) */
 .di-tab-notifs { spacing: 8px; padding: 4px 2px; min-width: 460px; }
 .di-notif-scroll { max-height: 196px; }

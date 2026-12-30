@@ -3,7 +3,7 @@
 // GPU-shaded floating glass capsule at top centre with damped spring physics:
 //   idle (time, date, cursor-tracking eyes, live badges)
 //   media (compact cover + time + accent waveform)
-//   hub (expanded capsule: Music + Volume, Shelf/Clipboard, Claude, SSH, Alerts, System/Themes)
+//   hub (expanded capsule: Music + Volume, Shelf/Clipboard, Claude, Agents, SSH, Alerts, System/Themes)
 //   smart (clipboard math/color/URL actions, downloads, mic privacy)
 //   notif (incoming notification banner) · event (power/network) · osd (volume/brightness)
 
@@ -348,6 +348,15 @@ const TAB_ART = {
         cr.moveTo(11.5, 14.7);
         cr.lineTo(16, 14.7);
         cr.stroke();
+    },
+    // 每个会话一个点，颜色即状态。
+    agents(cr, island) {
+        const states = island._sortedClaude().slice(0, 4).map(s => CLAUDE_STATES[s.state].rgb);
+        [[6, 6], [16, 6], [6, 16], [16, 16]].forEach(([x, y], i) => {
+            cr.setSourceRGBA(...(states[i] ?? [0.35, 0.35, 0.38]), 1);
+            cr.arc(x, y, 3.8, 0, 2 * Math.PI);
+            cr.fill();
+        });
     },
     // 一个小终端；有连接时提示符变绿。
     ssh(cr, island) {
@@ -879,7 +888,7 @@ class Island extends St.Widget {
         this._tabButtons = {};
         const tabDefs = [
             ['music', 'Music'], ['shelf', 'Shelf'],
-            ['claude', 'Claude'], ['ssh', 'SSH'], ['notifs', 'Alerts'], ['system', 'System'],
+            ['claude', 'Claude'], ['agents', 'Agents'], ['ssh', 'SSH'], ['notifs', 'Alerts'], ['system', 'System'],
         ];
         for (const [id, title] of tabDefs) {
             this._tabOrder.push(id);
@@ -941,6 +950,7 @@ class Island extends St.Widget {
             music: this._buildTabMusic(),
             shelf: this._buildTabShelf(),
             claude: this._buildTabClaude(),
+            agents: this._buildTabAgents(),
             ssh: this._buildTabSsh(),
             notifs: this._buildTabNotifs(),
             system: this._buildTabSystem(),
@@ -1345,6 +1355,50 @@ class Island extends St.Widget {
         return root;
     }
 
+    // 所有 Claude Code 会话及其状态，点击跳到对应终端。
+    _buildTabAgents() {
+        const root = this._box('di-tab-notifs', true);
+        root.x_align = Clutter.ActorAlign.FILL;
+        this._agentsTitle = label('di-shelf-title', '');
+        this._agentsTitle.x_align = Clutter.ActorAlign.START;
+        this._agentsList = this._box('di-shelf-list', true);
+        this._agentsList.x_align = Clutter.ActorAlign.FILL;
+        this._agentRows = new Map();
+        this._agentsEmpty = label('di-shelf-empty di-dim', '还没有会话。在 Claude Code 里发一条消息后会出现在这里');
+        this._agentsList.add_child(this._agentsEmpty);
+        const scroll = new St.ScrollView({
+            style_class: 'di-notif-scroll', x_expand: true, overlay_scrollbars: true,
+            hscrollbar_policy: St.PolicyType.NEVER, vscrollbar_policy: St.PolicyType.AUTOMATIC,
+        });
+        scroll.add_actor(this._agentsList);
+        root.add_child(this._agentsTitle);
+        root.add_child(scroll);
+        return root;
+    }
+
+    _buildAgentRow(id) {
+        const row = this._box('di-shelf-item-inner');
+        row.x_align = Clutter.ActorAlign.FILL;
+        const dot = new St.Widget({ style_class: 'di-ssh-dot', y_align: Clutter.ActorAlign.CENTER });
+        const title = label('di-shelf-item-text di-ssh-title');
+        const prompt = label('di-shelf-item-meta di-agent-prompt di-dim');
+        prompt.x_expand = true;
+        prompt.x_align = Clutter.ActorAlign.START;
+        for (const l of [title, prompt])
+            l.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+        const state = label('di-shelf-item-meta');
+        for (const c of [dot, title, prompt, state])
+            row.add_child(c);
+        const btn = pressable({ style_class: 'di-shelf-item di-agent', child: row, can_focus: true, x_expand: true });
+        btn.connect('clicked', () => {
+            const s = this._claudeSessions.get(id);
+            this._collapseHub();
+            if (s)
+                this._openClaudeSession(s);
+        });
+        return { btn, dot, title, prompt, state };
+    }
+
     // 最近连接过的 SSH 主机：点击连接，右键编辑。
     _buildTabSsh() {
         const root = this._box('di-tab-notifs', true);
@@ -1713,6 +1767,8 @@ class Island extends St.Widget {
             this._renderClaude();
             this._pollClaudeUsage(30);
         }
+        if (id === 'agents')
+            this._renderAgents();
         if (id === 'ssh') {
             this._sshEditing = null;
             this._renderSsh();
@@ -3008,6 +3064,8 @@ class Island extends St.Widget {
             }
         }
         this._dropStaleClaudeAlert();
+        this._paintTab('agents');
+        this._renderAgents();
     }
 
     // 会话已有新状态，或用户已经看过，这条提醒就不必再显示。
@@ -3037,6 +3095,49 @@ class Island extends St.Widget {
             return;
         const i = Math.max(0, this._claudeQueue.findIndex(s => s.state !== 'done'));
         this._showClaudeAlert(this._claudeQueue.splice(i, 1)[0]);
+    }
+
+    _sortedClaude() {
+        return [...this._claudeSessions.values()]
+            .sort((a, b) => CLAUDE_STATES[a.state].rank - CLAUDE_STATES[b.state].rank || b.at - a.at);
+    }
+
+    _renderAgents() {
+        if (!this._agentsList || this._activeTab !== 'agents')
+            return;
+        const list = this._sortedClaude();
+        const count = st => list.filter(s => s.state === st).length;
+        this._agentsTitle.text = ['Claude 会话', count('waiting') && `${count('waiting')} 个等你确认`,
+            count('working') && `${count('working')} 个运行中`].filter(Boolean).join(' · ');
+        this._agentsEmpty.visible = !list.length;
+        for (const [id, { btn }] of this._agentRows) {
+            if (!this._claudeSessions.has(id)) {
+                btn.destroy();
+                this._agentRows.delete(id);
+            }
+        }
+        const now = Date.now() / 1000;
+        list.forEach((s, i) => {
+            let row = this._agentRows.get(s.session);
+            if (!row) {
+                row = this._buildAgentRow(s.session);
+                this._agentRows.set(s.session, row);
+                this._agentsList.add_child(row.btn);
+            }
+            this._agentsList.set_child_at_index(row.btn, i);
+            const { text, color } = CLAUDE_STATES[s.state];
+            row.dot.set_style(`background-color: ${color};`);
+            row.title.text = claudeName(s);
+            row.prompt.text = s.prompt;
+            row.state.text = s.state === 'working' ? `${text} ${formatSpan(now - (s.started ?? s.at))}`
+                : `${text} · ${formatAgo(now - s.at)}`;
+            row.state.set_style(s.state === 'done' ? null : `color: ${color};`);
+        });
+        if (this._view === 'hub') {
+            this._claudeQueue = []; // 列表里已经看到了
+            this._resize();
+            this._timer('agentsTick', 15000, () => this._renderAgents());
+        }
     }
 
     // 用户是否正看着这个会话。一个窗口里有多个会话时分不清是哪个标签页，按没看着处理。
@@ -3388,7 +3489,7 @@ class Island extends St.Widget {
         for (const s of this._claudeSessions.values()) {
             if (s.state === 'waiting' && !this._claudeSeen.has(s.session)) {
                 items.push({
-                    tab: 'claude', gicon: CLAUDE_GICON, text: `${claudeName(s)} 等你确认`,
+                    tab: 'agents', gicon: CLAUDE_GICON, text: `${claudeName(s)} 等你确认`,
                     onAction: () => this._openClaudeSession(s),
                 });
             }
