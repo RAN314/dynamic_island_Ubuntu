@@ -4974,6 +4974,8 @@ class Island extends St.Widget {
 
 class Extension {
     enable() {
+        // Shell 每播放一次动画都会切换全屏窗口的直通显示，导致其他屏幕的全屏窗口闪烁；启用期间固定为合成显示。
+        Meta.disable_unredirect_for_display(global.display);
         const dateMenu = Main.panel.statusArea.dateMenu;
         Main.panel.add_style_class_name('di-panel');
         dateMenu.container.opacity = 0;
@@ -5008,6 +5010,7 @@ class Extension {
         const dateMenu = Main.panel.statusArea.dateMenu;
         dateMenu.container.opacity = 255;
         Main.panel.remove_style_class_name('di-panel');
+        Meta.enable_unredirect_for_display(global.display);
     }
 }
 
