@@ -83,7 +83,7 @@ The tab icons are live. The sun on Prayer sits where the sun is now, Focus shows
     <td valign="top">
       <img src="screenshots/claude.jpg" alt="Claude tab with session and weekly usage bars" width="100%">
       <h3>Claude</h3>
-      Session and weekly plan usage with reset times, plus Claude Code token totals. Bars turn amber at 75% and red at 90%.
+      Claude Code token use per day for the last 7 days. Hover a bar for that day's input (cached and new) and output.
     </td>
   </tr>
   <tr>
@@ -153,7 +153,7 @@ Settings live in `~/.config/dynamic-island/config.json`. Most are set from the h
 ## Privacy
 
 - Prayer times, the clipboard evaluator, system stats and the downloads shelf all run locally.
-- The Claude tab reads the Claude Code login on this machine (`~/.claude/.credentials.json`) and sends the token **only** to `api.anthropic.com`. Without a subscription login it shows token counts alone.
+- The Claude tab counts tokens from the local Claude Code session logs (`~/.claude/projects`). It does not read the login or use the network.
 - No telemetry.
 
 ## Development
@@ -169,7 +169,7 @@ node test_helpers.js # unit tests for the pure helpers
 | `eyes.js` | How the companion eyes move and are drawn; no Shell imports, covered by `test_helpers.js` |
 | `helpers.js` | Pure helpers (math evaluation, springs, formatting), covered by `test_helpers.js` |
 | `prayer.js` | Offline prayer-time calculation and timezone presets |
-| `claude_usage.py` | Fetches Claude plan usage and token totals |
+| `claude_usage.py` | Sums Claude Code tokens per day from local logs |
 | `stylesheet.css` | Themes and layout |
 | `screenshots/` | README images (not shipped in the extension package) |
 

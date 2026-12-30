@@ -1,26 +1,20 @@
 #!/usr/bin/env python3
-"""Report Claude plan usage for the Dynamic Island System tab.
+"""统计 Claude Code 最近 7 天每日的 token 用量，供 Dynamic Island 的 Claude 标签页使用。
 
-Prints one JSON object:
-  "limits": {"session": {"pct", "resets_at"}, "week": {...}} -- plan usage
-            percentages from Anthropic's usage endpoint (the one Claude Code's
-            /usage uses), read with the Claude Code login on this machine;
-            null when not logged in with a Claude subscription or offline.
-  "today" / "week": input/output/cache token counts summed from the session
-            logs Claude Code writes under ~/.claude/projects (fallback when
-            "limits" is null). Repeated messages are deduped; per-file results
-            are cached by (size, mtime) so a refresh only re-parses changed logs.
+输出一个 JSON 对象：
+  "days": 从 6 天前到今天的 7 项，每项含 date 与 input / output / cache_write / cache_read。
+数据来自 Claude Code 写在 ~/.claude/projects 下的会话日志，不联网、不读取登录凭据。
+重复消息会去重；每个文件的解析结果按 (size, mtime) 缓存，刷新时只重新解析有变化的日志。
 """
 import glob
 import json
 import os
 import sys
 import time
-import urllib.request
 from datetime import datetime, timedelta
 
-USAGE_URL = 'https://api.anthropic.com/api/oauth/usage'
-
+DAYS = 7
+NAMES = ('input', 'output', 'cache_write', 'cache_read')
 FIELDS = ('input_tokens', 'output_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens')
 CACHE = os.path.join(os.environ.get('XDG_CACHE_HOME') or os.path.expanduser('~/.cache'),
                      'dynamic-island', 'claude-usage.json')
@@ -35,33 +29,6 @@ def roots():
         if os.path.isdir(p) and p not in seen:
             seen.append(p)
     return seen
-
-
-def fetch_limits():
-    """Plan usage % for the 5-hour session and 7-day windows, or None."""
-    token = None
-    for root in [os.path.expanduser('~/.claude')] + [d for d in os.environ.get('CLAUDE_CONFIG_DIR', '').split(',') if d]:
-        try:
-            with open(os.path.join(root, '.credentials.json')) as fh:
-                token = json.load(fh)['claudeAiOauth']['accessToken']
-            break
-        except (OSError, ValueError, KeyError, TypeError):
-            continue
-    if not token:
-        return None
-    req = urllib.request.Request(USAGE_URL, headers={
-        'Authorization': f'Bearer {token}', 'anthropic-beta': 'oauth-2025-04-20'})
-    try:
-        with urllib.request.urlopen(req, timeout=8) as resp:
-            data = json.load(resp)
-    except (OSError, ValueError):  # offline, expired token (401), bad JSON
-        return None
-    out = {}
-    for name, key in (('session', 'five_hour'), ('week', 'seven_day')):
-        win = data.get(key)
-        if isinstance(win, dict) and win.get('utilization') is not None:
-            out[name] = {'pct': float(win['utilization']), 'resets_at': win.get('resets_at')}
-    return out or None
 
 
 def parse_file(path):
@@ -87,20 +54,17 @@ def parse_file(path):
 
 
 def summarize(entries_by_file, today):
-    week_start = (today - timedelta(days=6)).isoformat()
-    today = today.isoformat()
-    out = {k: dict.fromkeys(('input', 'output', 'cache_write', 'cache_read'), 0) for k in ('today', 'week')}
+    dates = [(today - timedelta(days=n)).isoformat() for n in range(DAYS - 1, -1, -1)]
+    out = {d: {'date': d, **dict.fromkeys(NAMES, 0)} for d in dates}
     seen = set()
     for entries in entries_by_file:
         for key, (day, *vals) in entries.items():
-            if key in seen or day < week_start:
+            if key in seen or day not in out:
                 continue
             seen.add(key)
-            buckets = (out['week'], out['today']) if day == today else (out['week'],)
-            for b in buckets:
-                for name, v in zip(('input', 'output', 'cache_write', 'cache_read'), vals):
-                    b[name] += v
-    return out
+            for name, v in zip(NAMES, vals):
+                out[day][name] += v
+    return list(out.values())
 
 
 def main():
@@ -140,9 +104,7 @@ def main():
     except OSError:
         pass
 
-    result = summarize((v['entries'] for v in fresh.values()), today)
-    result['limits'] = fetch_limits()
-    json.dump(result, sys.stdout)
+    json.dump({'days': summarize((v['entries'] for v in fresh.values()), today)}, sys.stdout)
 
 
 if __name__ == '__main__':
@@ -152,8 +114,10 @@ if __name__ == '__main__':
              'm3:r3': ['2026-12-01', 99, 99, 99, 99]}
         b = {'m1:r1': ['2026-12-10', 1, 2, 3, 4]}  # duplicate across files (resumed session)
         s = summarize([a, b], date(2026, 12, 10))
-        assert s['today'] == {'input': 1, 'output': 2, 'cache_write': 3, 'cache_read': 4}, s
-        assert s['week'] == {'input': 11, 'output': 22, 'cache_write': 33, 'cache_read': 44}, s
+        assert [d['date'] for d in s] == [f'2026-12-{n:02}' for n in range(4, 11)], s
+        assert s[-1] == {'date': '2026-12-10', 'input': 1, 'output': 2, 'cache_write': 3, 'cache_read': 4}, s
+        assert s[1] == {'date': '2026-12-05', 'input': 10, 'output': 20, 'cache_write': 30, 'cache_read': 40}, s
+        assert sum(d['input'] for d in s) == 11, s
         print('claude_usage self-test passed')
     else:
         main()

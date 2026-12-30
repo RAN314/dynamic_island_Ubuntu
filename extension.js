@@ -75,6 +75,9 @@ const SPAWN_FLAGS = Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR
     Gio.SubprocessFlags.INHERIT_FDS;
 const CLAUDE_GICON = Gio.FileIcon.new(Gio.File.new_for_path(
     GLib.build_filenamev([Me.path, 'icons', 'claude-symbolic.svg'])));
+const CLAUDE_DAYS = 7; // 与 claude_usage.py 的 DAYS 一致
+const CLAUDE_BAR_H = 72;
+const claudeTotal = d => d.input + d.output + d.cache_write + d.cache_read;
 const RED_RGB = [1, 0.27, 0.23];
 const GREEN = '#30d158';
 const RED = '#ff453a';
@@ -1227,44 +1230,77 @@ class Island extends St.Widget {
         cr.$dispose();
     }
 
-    // Claude plan usage meters (5h session + weekly) and local token totals.
+    // 左侧为某天的 token 总量与明细（默认今天，悬停柱子时切换），右侧为最近 7 天的柱状图。
     _buildTabClaude() {
-        const root = this._box('di-tab-claude', true);
+        const root = this._box('di-tab-claude');
         root.x_align = Clutter.ActorAlign.FILL;
-        const row = this._box('di-stats-row');
-        row.x_align = Clutter.ActorAlign.FILL;
-        const makeMeter = title => {
-            const card = this._box('di-stat-card', true);
-            card.x_expand = true;
-            card.x_align = Clutter.ActorAlign.FILL;
-            const key = label('di-stat-key di-dim', title);
-            const pct = label('di-claude-pct', '—');
-            const reset = label('di-claude-reset di-dim', '');
-            for (const l of [key, pct, reset])
-                l.x_align = Clutter.ActorAlign.START;
-            const track = new St.Widget({
-                style_class: 'di-claude-track', x_expand: true, layout_manager: new Clutter.BinLayout(),
+
+        const detail = this._box('di-claude-detail', true);
+        detail.y_align = Clutter.ActorAlign.CENTER;
+        this._claudeDayName = label('di-stat-key di-dim', 'Today');
+        this._claudeTotal = label('di-claude-total', '—');
+        for (const l of [this._claudeDayName, this._claudeTotal]) {
+            l.x_align = Clutter.ActorAlign.START;
+            detail.add_child(l);
+        }
+        this._claudeParts = {};
+        // Cached 与 New 是 Input 的组成部分，缩进显示。
+        for (const [key, title, sub] of [['input', 'Input'], ['cached', 'Cached', true],
+            ['fresh', 'New', true], ['output', 'Output']]) {
+            const row = this._box(sub ? 'di-claude-sub' : '');
+            row.x_align = Clutter.ActorAlign.FILL;
+            const name = label('di-claude-part di-dim', title);
+            name.x_expand = true;
+            name.x_align = Clutter.ActorAlign.START;
+            const val = this._claudeParts[key] = label('di-claude-part', '—');
+            row.add_child(name);
+            row.add_child(val);
+            detail.add_child(row);
+        }
+
+        const chart = this._box('di-claude-chart');
+        chart.x_expand = true;
+        chart.x_align = Clutter.ActorAlign.FILL;
+        this._claudeHover = null;
+        this._claudeBars = [];
+        for (let i = 0; i < CLAUDE_DAYS; i++) {
+            const col = new St.BoxLayout({
+                style_class: 'di-claude-day', vertical: true, reactive: true, track_hover: true, x_expand: true,
             });
-            // BinLayout children need expand set or their FILL alignment is overridden to CENTER.
-            const fill = new St.Widget({
-                style_class: 'di-claude-fill', x_expand: true, y_expand: true,
-                x_align: Clutter.ActorAlign.FILL, y_align: Clutter.ActorAlign.FILL, scale_x: 0,
+            const val = label('di-claude-bar-val di-dim', '');
+            const plot = new St.Widget({
+                height: CLAUDE_BAR_H, x_expand: true, layout_manager: new Clutter.BinLayout(),
             });
-            fill.set_pivot_point(0, 0.5);
-            track.add_child(fill);
-            card.add_child(key);
-            card.add_child(pct);
-            card.add_child(track);
-            card.add_child(reset);
-            row.add_child(card);
-            return { pct, fill, reset };
-        };
-        this._claudeSession = makeMeter('Current session · 5h');
-        this._claudeWeek = makeMeter('Weekly · all models');
-        this._claudeTokens = label('di-claude-tokens di-dim', 'Reading Claude Code usage…');
-        this._claudeTokens.x_align = Clutter.ActorAlign.START;
-        root.add_child(row);
-        root.add_child(this._claudeTokens);
+            // BinLayout children need expand set or their END alignment is overridden to CENTER.
+            const bar = new St.Widget({
+                style_class: 'di-claude-bar', x_expand: true, y_expand: true, height: 2,
+                x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.END,
+            });
+            const day = label('di-claude-bar-day di-dim', '');
+            for (const l of [val, day])
+                l.x_align = Clutter.ActorAlign.CENTER;
+            if (i === CLAUDE_DAYS - 1) {
+                bar.add_style_class_name('di-claude-bar-today');
+                for (const l of [val, day])
+                    l.remove_style_class_name('di-dim');
+            }
+            plot.add_child(bar);
+            col.add_child(val);
+            col.add_child(plot);
+            col.add_child(day);
+            col.connect('notify::hover', () => {
+                if (col.hover)
+                    this._claudeHover = i;
+                else if (this._claudeHover === i)
+                    this._claudeHover = null;
+                this._renderClaudeDay();
+            });
+            chart.add_child(col);
+            this._claudeBars.push({ val, bar, day });
+        }
+
+        root.add_child(detail);
+        root.add_child(chart);
         return root;
     }
 
@@ -2680,7 +2716,7 @@ class Island extends St.Widget {
     // ---- Claude usage ----------------------------------------------------
 
     // Runs claude_usage.py unless the last run is younger than maxAgeSec
-    // (one usage API call per run; parsed session logs are cached on disk).
+    // (reads local session logs only; parsed logs are cached on disk).
     _pollClaudeUsage(maxAgeSec) {
         const now = GLib.get_monotonic_time();
         if (this._claudeBusy || now - (this._claudeAt ?? -Infinity) < Math.max(0, maxAgeSec - 5) * 1e6)
@@ -2705,36 +2741,39 @@ class Island extends St.Widget {
     }
 
     _renderClaude() {
-        const u = this._claudeUsage;
-        if (!u || !this._claudeSession)
+        const days = this._claudeUsage?.days;
+        if (!days || !this._claudeBars)
             return;
-        const lim = u.limits ?? {};
-        const meter = (m, l, fmt) => {
-            if (!l) {
-                m.pct.text = '—';
-                m.pct.set_style(null);
-                m.fill.scale_x = 0;
-                m.reset.text = 'Sign in to Claude Code for plan usage';
-                return;
-            }
-            const pct = Math.round(l.pct);
-            const c = pct >= 90 ? RED : pct >= 75 ? AMBER : null;
-            m.pct.text = `${pct}%`;
-            m.pct.set_style(c ? `color: ${c};` : null);
-            m.fill.set_style(c ? `background-color: ${c};` : null);
-            m.fill.ease({
-                scale_x: Math.min(1, Math.max(0, l.pct / 100)),
-                duration: 420, mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
-            });
-            const reset = l.resets_at && GLib.DateTime.new_from_iso8601(l.resets_at, null);
-            m.reset.text = reset ? `Resets ${reset.to_local().format(fmt)}` : '';
-        };
-        meter(this._claudeSession, lim.session, '%-l:%M %p');
-        meter(this._claudeWeek, lim.week, '%a %-l:%M %p');
-        const total = t => t.input + t.output + t.cache_write + t.cache_read;
-        this._claudeTokens.text = `Claude Code tokens — today ${formatTokens(total(u.today))} ` +
-            `(${formatTokens(u.today.output)} out) · 7 days ${formatTokens(total(u.week))} ` +
-            `(${formatTokens(u.week.output)} out)`;
+        const totals = days.map(claudeTotal);
+        const max = Math.max(...totals, 1);
+        days.forEach((d, i) => {
+            const { val, bar, day } = this._claudeBars[i];
+            val.text = formatTokens(totals[i]);
+            day.text = this._claudeDayLabel(i, '%a');
+            bar.height = Math.max(2, Math.round(CLAUDE_BAR_H * totals[i] / max));
+        });
+        this._renderClaudeDay();
+    }
+
+    _claudeDayLabel(i, fmt) {
+        if (i === CLAUDE_DAYS - 1)
+            return 'Today';
+        const [y, m, d] = this._claudeUsage.days[i].date.split('-').map(Number);
+        return GLib.DateTime.new_local(y, m, d, 12, 0, 0).format(fmt);
+    }
+
+    _renderClaudeDay() {
+        const i = this._claudeHover ?? CLAUDE_DAYS - 1;
+        const d = this._claudeUsage?.days?.[i];
+        if (!d)
+            return;
+        this._claudeDayName.text = this._claudeDayLabel(i, '%a, %b %-d');
+        this._claudeTotal.text = formatTokens(claudeTotal(d));
+        // 日志里的 input 只是未走缓存的零头，实际输入要加上缓存写入和缓存读取。
+        const fresh = d.input + d.cache_write;
+        const parts = { input: fresh + d.cache_read, cached: d.cache_read, fresh, output: d.output };
+        for (const [key, val] of Object.entries(this._claudeParts))
+            val.text = formatTokens(parts[key]);
     }
 
     // ---- notification history --------------------------------------------
@@ -2881,15 +2920,9 @@ class Island extends St.Widget {
     _glanceItems() {
         const items = [null];
 
-        const lim = this._claudeUsage?.limits;
-        if (lim?.session || lim?.week) {
-            const p = l => (l ? `${Math.round(l.pct)}%` : '—');
-            items.push({
-                tab: 'claude', gicon: CLAUDE_GICON,
-                text: `Session ${p(lim.session)} · Week ${p(lim.week)}`,
-                pct: Math.max(lim.session?.pct ?? 0, lim.week?.pct ?? 0),
-            });
-        }
+        const today = this._claudeUsage?.days?.[CLAUDE_DAYS - 1];
+        if (today && claudeTotal(today) > 0)
+            items.push({ tab: 'claude', gicon: CLAUDE_GICON, text: `Today ${formatTokens(claudeTotal(today))} tokens` });
 
         const read = path => {
             try {

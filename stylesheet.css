@@ -429,25 +429,27 @@
 }
 
 /* Claude tab */
-.di-tab-claude { spacing: 10px; padding: 4px 2px; }
-.di-claude-pct {
-  font-size: 22px;
+.di-tab-claude { spacing: 22px; padding: 4px 2px; }
+.di-claude-detail { width: 150px; spacing: 2px; }
+.di-claude-total {
+  font-size: 26px;
   font-weight: bold;
   font-feature-settings: "tnum";
+  padding-bottom: 2px;
 }
-.di-claude-track {
-  height: 6px;
-  margin: 4px 0 2px;
-  border-radius: 3px;
-  background-color: rgba(255, 255, 255, 0.10);
+.di-claude-part { font-size: 11px; font-feature-settings: "tnum"; }
+.di-claude-sub { padding-left: 10px; }
+.di-claude-chart { spacing: 2px; }
+.di-claude-day { spacing: 4px; padding: 4px 0; border-radius: 8px; }
+.di-claude-day:hover { background-color: rgba(255, 255, 255, 0.08); }
+.di-claude-bar {
+  width: 24px;
+  border-radius: 4px 4px 0 0;
+  background-color: rgba(217, 119, 87, 0.5);
 }
-.di-claude-fill {
-  height: 6px;
-  border-radius: 3px;
-  background-color: #d97757;
-}
-.di-claude-reset { font-size: 10.5px; }
-.di-claude-tokens { font-size: 11px; padding: 0 2px; }
+.di-claude-bar-today { background-color: #d97757; }
+.di-claude-bar-val { font-size: 10px; font-feature-settings: "tnum"; }
+.di-claude-bar-day { font-size: 10.5px; font-weight: 500; }
 
 /* Alerts tab (notification history) */
 .di-tab-notifs { spacing: 8px; padding: 4px 2px; min-width: 460px; }
