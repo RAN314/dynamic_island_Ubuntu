@@ -155,6 +155,7 @@ Settings live in `~/.config/dynamic-island/config.json`. Most are set from the h
 - Prayer times, the clipboard evaluator, system stats and the downloads shelf all run locally.
 - The Claude tab counts tokens from the local Claude Code session logs (`~/.claude/projects`). It does not read the login or use the network.
 - The SSH tab reads host names from `~/.ssh/config`, bash history and running `ssh` processes. It never reads keys, and stores its list in `~/.local/share/dynamic-island/ssh.json`. Opening the tab checks whether the listed hosts answer on their SSH port.
+- Claude Code alerts come from a hook that writes each session's state, with the first 60 characters of the last prompt, to `$XDG_RUNTIME_DIR` (in memory only).
 - No telemetry.
 
 ## Development
@@ -170,6 +171,8 @@ node test_helpers.js # unit tests for the pure helpers
 | `eyes.js` | How the companion eyes move and are drawn; no Shell imports, covered by `test_helpers.js` |
 | `helpers.js` | Pure helpers (math evaluation, springs, formatting), covered by `test_helpers.js` |
 | `prayer.js` | Offline prayer-time calculation and timezone presets |
+| `claude_hook.py` | Claude Code hook that records each session's state for the alerts |
+| `setup_claude_hooks.py` | Adds that hook to the Claude Code user settings, or removes it with `--remove` |
 | `ssh_monitor.py` | Tracks recent SSH hosts and live connections for the SSH tab |
 | `claude_usage.py` | Sums Claude Code tokens per day from local logs |
 | `stylesheet.css` | Themes and layout |

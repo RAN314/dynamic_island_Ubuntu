@@ -76,6 +76,8 @@ const SPAWN_FLAGS = Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR
     Gio.SubprocessFlags.INHERIT_FDS;
 const CLAUDE_GICON = Gio.FileIcon.new(Gio.File.new_for_path(
     GLib.build_filenamev([Me.path, 'icons', 'claude-symbolic.svg'])));
+const CLAUDE_DONE_MS = 15000;
+const CLAUDE_WAIT_MS = 30000;
 const CLAUDE_DAYS = 7; // 与 claude_usage.py 的 DAYS 一致
 const CLAUDE_BAR_H = 72;
 const claudeTotal = d => d.input + d.output + d.cache_write + d.cache_read;
@@ -166,6 +168,15 @@ const icon = (name, style = '') => {
     ic._glyph = name;
     return ic;
 };
+// 按需要处理的紧急程度排列。
+const CLAUDE_STATES = {
+    waiting: { rank: 0, text: '等你确认', color: AMBER, rgb: TIMER_RGB },
+    error: { rank: 1, text: '出错停下了', color: RED, rgb: RED_RGB },
+    working: { rank: 2, text: '运行中', color: BLUE, rgb: [0.04, 0.52, 1] },
+    done: { rank: 3, text: '跑完了', color: GREEN, rgb: GREEN_RGB },
+};
+// 会话以所在目录名称呼。
+const claudeName = s => GLib.path_get_basename(s.cwd || '/');
 // 显示名：备注名优先，其次是 ssh 配置里的别名。
 const sshTitle = h => h.name || h.alias || h.host;
 // 有别名时直接用别名，让 ssh 配置里的密钥等选项生效。
@@ -545,6 +556,10 @@ class Island extends St.Widget {
         this._notifHistory = [];
         this._claudeUsage = null;
         this._claudeInterval = 0;
+        this._claudeSessions = new Map(); // 会话 id -> 状态文件内容
+        this._claudeWindows = new Map(); // 会话 id -> 提交提示词时所在的窗口
+        this._claudeSeen = new Set();
+        this._claudeQueue = []; // 等待弹出的提醒
         this._sshHosts = [];
         this._sshAll = false;
         this._sshEditing = null;
@@ -1770,6 +1785,7 @@ class Island extends St.Widget {
             return GLib.SOURCE_CONTINUE;
         });
         this._startSshMonitor();
+        this._watchClaudeSessions();
         this._warmUp();
     }
 
@@ -1819,6 +1835,7 @@ class Island extends St.Widget {
         this._syncEdge();
         this._syncEyesPoll();
         this._syncGlance();
+        this._nextClaudeAlert();
     }
 
     _show(name, force) {
@@ -2026,7 +2043,7 @@ class Island extends St.Widget {
         if (this._notification)
             this._timer('notif', this._pad.hover ? null : 2000, () => this._dismiss());
         if (this._smart)
-            this._timer('smart', this._pad.hover ? null : 1800, () => this._dismissSmart());
+            this._timer('smart', this._pad.hover ? null : this._smart.claude ? SMART_MS : 1800, () => this._dismissSmart());
 
         if (this._pad.hover) {
             this._timer('hover', 70, () => {
@@ -2070,6 +2087,10 @@ class Island extends St.Widget {
             } else if (button === 2) {
                 this._cycleEyeMood(true);
             } else if (button === 1) {
+                if (this._glance?.onAction) {
+                    this._glance.onAction();
+                    return Clutter.EVENT_STOP;
+                }
                 this._hubOpen = true;
                 if (this._glance?.tab)
                     this._selectTab(this._glance.tab, false);
@@ -2218,11 +2239,15 @@ class Island extends St.Widget {
 
     // ---- smart context pill (clipboard / downloads / privacy) ----
 
-    showSmart({ iconName, swatchHex, title, sub, actionLabel, onAction, accent, dotColor, durationMs = SMART_MS }) {
-        this._smart = { onAction };
+    showSmart({ iconName, gicon, swatchHex, title, sub, actionLabel, onAction, accent, dotColor, durationMs = SMART_MS, claude = null }) {
+        if (this._smart?.claude && !claude) // 被剪贴板等提示打断，稍后再弹
+            this._claudeQueue.unshift(this._smart.claude);
+        this._smart = { onAction, claude };
         this._smartIcon.visible = !swatchHex;
         if (iconName)
             this._smartIcon.gicon = glyph(iconName);
+        else if (gicon)
+            this._smartIcon.gicon = gicon;
         this._smartSwatch.visible = !!swatchHex;
         if (swatchHex)
             this._smartSwatch.set_style(`background-color: ${swatchHex};`);
@@ -2249,6 +2274,7 @@ class Island extends St.Widget {
         this._timer('smart', null);
         this._smart = null;
         this._refresh();
+        this._nextClaudeAlert();
     }
 
     // ---- clipboard intelligence ------------------------------------------
@@ -2911,6 +2937,155 @@ class Island extends St.Widget {
             val.text = formatTokens(parts[key]);
     }
 
+    // ---- Claude Code 会话提醒 --------------------------------------------
+
+    // 状态文件由 claude_hook.py 写入，每个会话一个。
+    _watchClaudeSessions() {
+        const path = GLib.build_filenamev([GLib.get_user_runtime_dir(), 'dynamic-island', 'claude']);
+        GLib.mkdir_with_parents(path, 0o700);
+        this._claudeDir = path;
+        this._readClaudeSessions(false); // 启动前的状态不提醒
+        try {
+            this._claudeMonitor = Gio.File.new_for_path(path).monitor_directory(Gio.FileMonitorFlags.WATCH_MOVES, null);
+            this._claudeMonitor.connect('changed', () =>
+                this._timer('claudeSessions', 80, () => this._readClaudeSessions(true)));
+        } catch (e) {
+            log(`dynamic-island: claude monitor failed: ${e.message}`);
+        }
+        global.display.connectObject('notify::focus-window', () => {
+            for (const s of this._claudeSessions.values()) {
+                if (this._watchingClaude(s))
+                    this._claudeSeen.add(s.session);
+            }
+            this._dropStaleClaudeAlert();
+        }, this);
+    }
+
+    _readClaudeSessions(alert) {
+        const found = new Map();
+        let dir;
+        try {
+            dir = Gio.File.new_for_path(this._claudeDir)
+                .enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null);
+        } catch (e) {
+            log(`dynamic-island: claude sessions unreadable: ${e.message}`);
+            return;
+        }
+        for (let info = dir.next_file(null); info !== null; info = dir.next_file(null)) {
+            const name = info.get_name();
+            if (!name.endsWith('.json'))
+                continue;
+            const file = GLib.build_filenamev([this._claudeDir, name]);
+            try {
+                const s = JSON.parse(imports.byteArray.toString(GLib.file_get_contents(file)[1]));
+                if (s.pid && !GLib.file_test(`/proc/${s.pid}`, GLib.FileTest.EXISTS))
+                    GLib.unlink(file); // 会话被强行关闭，没来得及清理
+                else
+                    found.set(s.session, s);
+            } catch (_e) {} // 正好被删除或替换
+        }
+        dir.close(null);
+
+        const old = this._claudeSessions;
+        this._claudeSessions = found;
+        for (const id of [...old.keys()].filter(k => !found.has(k))) {
+            this._claudeWindows.delete(id);
+            this._claudeSeen.delete(id);
+        }
+        for (const s of found.values()) {
+            const prev = old.get(s.session);
+            if (prev?.at === s.at)
+                continue;
+            this._claudeSeen.delete(s.session);
+            if (s.state === 'working') {
+                // 刚提交提示词，此时的焦点窗口就是会话所在的窗口。
+                if (alert && s.started === s.at)
+                    this._claudeWindows.set(s.session, global.display.focus_window);
+            } else if (this._watchingClaude(s)) {
+                this._claudeSeen.add(s.session);
+            } else if (alert) {
+                this._alertClaude(s);
+            }
+        }
+        this._dropStaleClaudeAlert();
+    }
+
+    // 会话已有新状态，或用户已经看过，这条提醒就不必再显示。
+    _claudeAlertValid(s) {
+        return this._claudeSessions.get(s.session)?.at === s.at && !this._claudeSeen.has(s.session);
+    }
+
+    _dropStaleClaudeAlert() {
+        if (this._smart?.claude && !this._claudeAlertValid(this._smart.claude))
+            this._dismissSmart();
+    }
+
+    // 需要处理的（等确认、出错）先弹，并可打断“跑完了”；其余按先后排队。
+    _alertClaude(s) {
+        this._claudeQueue.push(s);
+        const cur = this._smart?.claude;
+        if (cur?.state === 'done' && s.state !== 'done') {
+            this._claudeQueue.unshift(cur);
+            this._smart = null;
+        }
+        this._nextClaudeAlert();
+    }
+
+    _nextClaudeAlert() {
+        this._claudeQueue = this._claudeQueue.filter(s => this._claudeAlertValid(s));
+        if (this._smart || this._view === 'hub' || !this._claudeQueue.length) // 面板打开时不遮挡，关上后再弹
+            return;
+        const i = Math.max(0, this._claudeQueue.findIndex(s => s.state !== 'done'));
+        this._showClaudeAlert(this._claudeQueue.splice(i, 1)[0]);
+    }
+
+    // 用户是否正看着这个会话。一个窗口里有多个会话时分不清是哪个标签页，按没看着处理。
+    _watchingClaude(s) {
+        const win = this._claudeWindows.get(s.session);
+        return !!win && win === global.display.focus_window &&
+            [...this._claudeWindows.values()].filter(w => w === win).length === 1;
+    }
+
+    _showClaudeAlert(s) {
+        const { text, color } = CLAUDE_STATES[s.state];
+        const took = s.state === 'done' && s.started ? `用时 ${formatSpan(s.at - s.started)}` : '';
+        this.showSmart({
+            gicon: CLAUDE_GICON, accent: color,
+            title: `${claudeName(s)} ${text}`,
+            sub: [took, s.prompt.length > 16 ? `${s.prompt.slice(0, 16)}…` : s.prompt].filter(Boolean).join(' · '),
+            actionLabel: '查看',
+            durationMs: s.state === 'done' ? CLAUDE_DONE_MS : CLAUDE_WAIT_MS,
+            claude: s,
+            onAction: () => this._openClaudeSession(s),
+        });
+    }
+
+    // gnome-terminal 的搜索接口可以按编号切到具体的标签页；其他终端退回到提交时的窗口。
+    _openClaudeSession(s) {
+        this._claudeSeen.add(s.session);
+        const time = global.get_current_time();
+        const raise = () => {
+            const win = this._claudeWindows.get(s.session) ??
+                global.get_window_actors().map(a => a.meta_window).find(w => w.title?.includes(claudeName(s)));
+            if (win?.get_compositor_private())
+                Main.activateWindow(win, time);
+        };
+        if (!s.screen) {
+            raise();
+            return;
+        }
+        Gio.DBus.session.call('org.gnome.Terminal', '/org/gnome/Terminal/SearchProvider',
+            'org.gnome.Shell.SearchProvider2', 'ActivateResult',
+            new GLib.Variant('(sasu)', [s.screen.replace(/_/g, '-'), [], time]),
+            null, Gio.DBusCallFlags.NONE, 2000, null, (bus, res) => {
+                try {
+                    bus.call_finish(res);
+                } catch (_e) {
+                    raise();
+                }
+            });
+    }
+
     // ---- SSH 连接 --------------------------------------------------------
 
     _startSshMonitor() {
@@ -3209,6 +3384,15 @@ class Island extends St.Widget {
         const today = this._claudeUsage?.days?.[CLAUDE_DAYS - 1];
         if (today && claudeTotal(today) > 0)
             items.push({ tab: 'claude', gicon: CLAUDE_GICON, text: `Today ${formatTokens(claudeTotal(today))} tokens` });
+
+        for (const s of this._claudeSessions.values()) {
+            if (s.state === 'waiting' && !this._claudeSeen.has(s.session)) {
+                items.push({
+                    tab: 'claude', gicon: CLAUDE_GICON, text: `${claudeName(s)} 等你确认`,
+                    onAction: () => this._openClaudeSession(s),
+                });
+            }
+        }
 
         const live = this._sshHosts.filter(h => h.since);
         if (live.length) {
@@ -4312,6 +4496,7 @@ class Island extends St.Widget {
         }
         this._cancellable.cancel();
         this._stopSshMonitor();
+        this._claudeMonitor?.cancel();
         for (const id of Object.values(this._timers))
             if (id) GLib.source_remove(id);
         for (const key of ['_warmId', '_progressId', '_eyeInterval', '_sysInterval', '_claudeInterval']) {
